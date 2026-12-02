@@ -29,6 +29,7 @@
 import { ref, onMounted } from "vue";
 
 import { API_BASE } from "../env.js";
+import { postSSE } from "../sse.js";
 const props = defineProps({ item: Object });
 defineEmits(["close"]);
 
@@ -41,31 +42,10 @@ async function run() {
   error.value = "";
   text.value = "";
   try {
-    const res = await fetch(`${API_BASE}/api/entry/${props.item.id}/ai`, { method: "POST" });
-    if (!res.ok) {
-      const j = await res.json().catch(() => ({}));
-      throw new Error(j.detail || `HTTP ${res.status}`);
-    }
-    const reader = res.body.getReader();
-    const dec = new TextDecoder();
-    let buf = "";
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      buf += dec.decode(value, { stream: true });
-      let idx;
-      while ((idx = buf.indexOf("\n\n")) >= 0) {
-        const chunk = buf.slice(0, idx); buf = buf.slice(idx + 2);
-        for (const line of chunk.split("\n")) {
-          if (!line.startsWith("data:")) continue;
-          try {
-            const m = JSON.parse(line.slice(5));
-            if (m.type === "chunk") text.value += m.text;
-            else if (m.type === "error") error.value = m.msg;
-          } catch {}
-        }
-      }
-    }
+    await postSSE(`${API_BASE}/api/entry/${props.item.id}/ai`, null, {
+      onChunk: (text2) => { text.value += text2; },
+      onError: (m) => { error.value = m.msg; },
+    });
   } catch (e) {
     error.value = e.message;
   } finally {

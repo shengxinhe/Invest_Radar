@@ -35,6 +35,7 @@
 import { ref, onMounted, nextTick } from "vue";
 import { API_BASE } from "../env.js";
 import { api, req as rawReq } from "../api.js";
+import { postSSE } from "../sse.js";
 
 const messages = ref([]);
 const q = ref("");
@@ -57,40 +58,16 @@ async function ask() {
   streaming.value = true;
   streamText.value = "";
   try {
-    const res = await fetch(`${API_BASE}/api/ai/global`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ question, web: webOn.value }),
+    await postSSE(`${API_BASE}/api/ai/global`, { question, web: webOn.value }, {
+      onChunk: (text) => { streamText.value += text; },
+      onDone: () => {
+        messages.value.push({ role: "assistant", content: streamText.value });
+        streamText.value = "";
+      },
+      onError: (m) => {
+        messages.value.push({ role: "assistant", content: "⚠ " + m.msg });
+      },
     });
-    if (!res.ok) {
-      const j = await res.json().catch(() => ({}));
-      throw new Error(j.detail || `HTTP ${res.status}`);
-    }
-    const reader = res.body.getReader();
-    const dec = new TextDecoder();
-    let buf = "";
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      buf += dec.decode(value, { stream: true });
-      let idx;
-      while ((idx = buf.indexOf("\n\n")) >= 0) {
-        const chunk = buf.slice(0, idx); buf = buf.slice(idx + 2);
-        for (const line of chunk.split("\n")) {
-          if (!line.startsWith("data:")) continue;
-          try {
-            const m = JSON.parse(line.slice(5));
-            if (m.type === "chunk") streamText.value += m.text;
-            else if (m.type === "done") {
-              messages.value.push({ role: "assistant", content: streamText.value });
-              streamText.value = "";
-            } else if (m.type === "error") {
-              messages.value.push({ role: "assistant", content: "⚠ " + m.msg });
-            }
-          } catch {}
-        }
-      }
-    }
   } catch (e) {
     messages.value.push({ role: "assistant", content: "⚠ " + e.message });
   } finally {

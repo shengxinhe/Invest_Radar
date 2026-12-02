@@ -316,41 +316,6 @@ async function runDebate() {
       },
       onError: (m) => { debateError.value = m.msg; },
     }, { signal: debateAbort.signal });
-    return;
-    if (!res.ok) {
-      const j = await res.json().catch(() => ({}));
-      throw new Error(j.detail || `HTTP ${res.status}`);
-    }
-    const reader = res.body.getReader();
-    const dec = new TextDecoder();
-    let buf = "";
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      buf += dec.decode(value, { stream: true });
-      let idx;
-      while ((idx = buf.indexOf("\n\n")) >= 0) {
-        const chunk = buf.slice(0, idx); buf = buf.slice(idx + 2);
-        for (const line of chunk.split("\n")) {
-          if (!line.startsWith("data:")) continue;
-          try {
-            const m = JSON.parse(line.slice(5));
-            if (m.type === "stage") {
-              const order = ["bull", "bear", "judge"];
-              const i = order.indexOf(m.stage);
-              if (i > 0) debateSegs.value[i - 1].streaming = false;
-              debateSegs.value[i].streaming = true;
-            } else if (m.type === "bull" || m.type === "bear" || m.type === "judge") {
-              const seg = debateSegs.value.find((s) => s.key === m.type);
-              if (seg) seg.text += m.text;
-            } else if (m.type === "done") {
-              debateSegs.value.forEach((s) => (s.streaming = false));
-              debateDone.value = true;
-            } else if (m.type === "error") debateError.value = m.msg;
-          } catch {}
-        }
-      }
-    }
   } catch (e) {
     debateError.value = e.message;
   } finally {

@@ -175,6 +175,7 @@ import TodayFocus from "./components/TodayFocus.vue";
 import Settings from "./components/Settings.vue";
 import { api, req as rawReq, pctCls, fmtPct } from "./api.js";
 import { API_BASE, IS_NATIVE } from "./env.js";
+import { postSSE } from "./sse.js";
 import { useSearch } from "./composables/useSearch.js";
 import { useQuoteStream } from "./composables/useQuoteStream.js";
 
@@ -270,30 +271,9 @@ async function genDaily() {
   dailyStreaming.value = true;
   dailyText.value = "";
   try {
-    const res = await fetch(`${API_BASE}/api/ai/daily-brief`, { method: "POST" });
-    if (!res.ok) {
-      const j = await res.json().catch(() => ({}));
-      throw new Error(j.detail || `HTTP ${res.status}`);
-    }
-    const reader = res.body.getReader();
-    const dec = new TextDecoder();
-    let buf = "";
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      buf += dec.decode(value, { stream: true });
-      let idx;
-      while ((idx = buf.indexOf("\n\n")) >= 0) {
-        const chunk = buf.slice(0, idx); buf = buf.slice(idx + 2);
-        for (const line of chunk.split("\n")) {
-          if (!line.startsWith("data:")) continue;
-          try {
-            const m = JSON.parse(line.slice(5));
-            if (m.type === "chunk") dailyText.value += m.text;
-          } catch {}
-        }
-      }
-    }
+    await postSSE(`${API_BASE}/api/ai/daily-brief`, null, {
+      onChunk: (text) => { dailyText.value += text; },
+    });
   } catch (e) {
     dailyText.value = "⚠ " + e.message;
   } finally {

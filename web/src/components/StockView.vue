@@ -355,44 +355,15 @@ function toggleSel(id) {
   else selected.value.push(id);
 }
 
-async function readSSE(res, onData) {
-  const reader = res.body.getReader();
-  const dec = new TextDecoder();
-  let buf = "";
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buf += dec.decode(value, { stream: true });
-    let idx;
-    while ((idx = buf.indexOf("\n\n")) >= 0) {
-      const chunk = buf.slice(0, idx);
-      buf = buf.slice(idx + 2);
-      for (const line of chunk.split("\n")) {
-        if (!line.startsWith("data:")) continue;
-        try { onData(JSON.parse(line.slice(5))); } catch {}
-      }
-    }
-  }
-}
-
 async function batchAsk() {
   if (!selected.value.length) return;
   batchStreaming.value = true;
   batchResult.value = "";
   batchCount.value = selected.value.length;
   try {
-    const res = await fetch(`${API_BASE}/api/ai/batch`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ entry_ids: selected.value }),
-    });
-    if (!res.ok) {
-      const j = await res.json().catch(() => ({}));
-      throw new Error(j.detail || `HTTP ${res.status}`);
-    }
-    await readSSE(res, (m) => {
-      if (m.type === "chunk") batchResult.value += m.text;
-      else if (m.type === "error") batchResult.value += "\n⚠ " + m.msg;
+    await postSSE(`${API_BASE}/api/ai/batch`, { entry_ids: selected.value }, {
+      onChunk: (text) => { batchResult.value += text; },
+      onError: (m) => { batchResult.value += "\n⚠ " + m.msg; },
     });
   } catch (e) {
     batchResult.value = "⚠ " + e.message;
