@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """分析层：规则打分 + 估值 + 风险标记。零成本、可解释、不调用 LLM。"""
-import math
+
 
 from . import config
 

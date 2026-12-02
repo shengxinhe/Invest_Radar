@@ -5,7 +5,7 @@ M5 · 三级通知分级与去重
   二级 P2：值得研究的变化（担保/解禁/大额减持/事务所变更等）→ 定时汇总
   三级 P3：普通资讯 → 仅入库，不推送
 """
-import json
+
 from datetime import datetime
 
 from . import config, store

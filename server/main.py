@@ -1,10 +1,10 @@
 # -*- coding: utf-8 -*-
 """M8 · FastAPI 服务：业务 API + 静态托管 PWA（本机运行版）"""
 import asyncio
-import io
+
 import json
 import os
-import sys
+
 from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
@@ -569,10 +569,6 @@ async def api_entry_ai(eid: str, force: bool = False):
                              headers=sse.SSE_HEADERS)
 
 
-
-
-
-
 class ChatIn(BaseModel):
     question: str
     model: str | None = None   # 默认 strong（追问用深度模型）
@@ -615,8 +611,6 @@ async def api_entry_chat(eid: str, body: ChatIn):
 
     return StreamingResponse(gen(), media_type="text/event-stream",
                              headers=sse.SSE_HEADERS)
-
-
 
 
 class BatchIn(BaseModel):
@@ -662,7 +656,6 @@ async def api_ai_batch(body: BatchIn):
 
     return StreamingResponse(gen(), media_type="text/event-stream",
                              headers=sse.SSE_HEADERS)
-
 
 
 @app.post("/api/watcher/tick")
@@ -784,8 +777,6 @@ async def api_ai_daily_brief():
 
     return StreamingResponse(gen(), media_type="text/event-stream",
                              headers=sse.SSE_HEADERS)
-
-
 
 
 def _cursor_encode(level_rank, type_rank, published_at, eid):

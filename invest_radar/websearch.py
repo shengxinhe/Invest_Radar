@@ -9,7 +9,6 @@ M5+ · AI 联网搜索工具
 import re
 from datetime import datetime, timedelta
 
-import requests
 
 from .fetcher import sess_post
 

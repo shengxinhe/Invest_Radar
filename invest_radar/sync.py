@@ -5,7 +5,7 @@
 
 关键：level 判定沿用 analyzer 的规则，保持"标红标绿"行为一致。
 """
-import time
+
 from datetime import datetime
 
 from . import analyzer, fetcher, store

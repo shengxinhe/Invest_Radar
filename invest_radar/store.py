@@ -15,7 +15,7 @@ import json
 import sqlite3
 import threading
 import time
-from pathlib import Path
+
 
 from . import config
 
@@ -45,7 +45,6 @@ def _uid(uid):
         from . import ctx
         return ctx.current_uid()
     return int(uid)
-
 
 
 SCHEMA = """
@@ -720,7 +719,6 @@ def thesis_hash(thesis):
     import hashlib
     t = (thesis or "").strip()
     return hashlib.sha1(t.encode("utf-8")).hexdigest()[:16] if t else ""
-
 
 
 def make_cache_key(entry_id, model="", prompt_version="", th_hash=""):

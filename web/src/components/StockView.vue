@@ -319,7 +319,7 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted, watch, nextTick } from "vue";
+import { ref, computed, onMounted, watch } from "vue";
 import { API_BASE } from "../env.js";
 import { api, pctCls, fmtPct, fmtMoney, fmtShares, levelDot } from "../api.js";
 import { postSSE } from "../sse.js";
@@ -340,11 +340,6 @@ const filter = ref("all");
 
 const chip = ref({});
 const chipLoading = ref(false);
-
-const kline = ref([]);
-const cv = ref(null);
-const ma20 = ref("—");
-const ma60 = ref("—");
 
 const marketNews = ref([]);
 
@@ -508,10 +503,8 @@ async function loadCounts() {
 
 async function switchTab(k) {
   curTab.value = k;
-  if (k === "chart" && !kline.value.length) await loadChart();
   if (["notice", "news", "qa", "report"].includes(k)) await loadEntries();
   if (k === "news" && !marketNews.value.length) await loadMarket();
-  if (k === "chart") nextTick(draw);
   if (k === "chip" && !chip.value.holders) await loadChip();
   if (k === "thesis" && !thesisHistory.value.length) await loadThesisHistory();
 }
@@ -600,14 +593,6 @@ function setFilter(f) {
   loadEntries();
 }
 
-async function loadChart() {
-  try {
-    kline.value = await api.chart(props.code, 120);
-  } catch {
-    kline.value = [];
-  }
-}
-
 async function loadChip() {
   chipLoading.value = true;
   try {
@@ -653,102 +638,5 @@ async function removeWatch() {
   }
 }
 
-/* ---------- 画图 ---------- */
-function draw() {
-  const c = cv.value;
-  if (!c || !kline.value.length) return;
-  const dpr = window.devicePixelRatio || 1;
-  const W = c.clientWidth, H = c.clientHeight;
-  if (!W || !H) return;
-  c.width = W * dpr;
-  c.height = H * dpr;
-  const ctx = c.getContext("2d");
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  ctx.clearRect(0, 0, W, H);
-
-  const k = kline.value;
-  const pad = { l: 6, r: 44, t: 8, b: 18 };
-  const cw = W - pad.l - pad.r, ch = H - pad.t - pad.b;
-
-  const closes = k.map((x) => x.c);
-  let min = Math.min(...k.map((x) => x.l));
-  let max = Math.max(...k.map((x) => x.h));
-  const py = (max - min) * 0.06 || 0.1;
-  min -= py;
-  max += py;
-
-  const X = (i) => pad.l + (i / (k.length - 1 || 1)) * cw;
-  const Y = (v) => pad.t + (1 - (v - min) / (max - min || 1)) * ch;
-
-  // 网格
-  ctx.strokeStyle = "#232833";
-  ctx.lineWidth = 1;
-  for (let i = 0; i <= 3; i++) {
-    const y = pad.t + (ch * i) / 3;
-    ctx.beginPath();
-    ctx.moveTo(pad.l, y);
-    ctx.lineTo(pad.l + cw, y);
-    ctx.stroke();
-    const v = max - ((max - min) * i) / 3;
-    ctx.fillStyle = "#6b7280";
-    ctx.font = "10px sans-serif";
-    ctx.textAlign = "left";
-    ctx.fillText(v.toFixed(2), pad.l + cw + 5, y + 3);
-  }
-
-  // MA
-  function maLine(n, color) {
-    if (k.length < n) return;
-    ctx.strokeStyle = color;
-    ctx.lineWidth = 1.2;
-    ctx.beginPath();
-    let started = false;
-    for (let i = n - 1; i < k.length; i++) {
-      const avg = closes.slice(i - n + 1, i + 1).reduce((a, b) => a + b, 0) / n;
-      const x = X(i), y = Y(avg);
-      if (!started) { ctx.moveTo(x, y); started = true; } else ctx.lineTo(x, y);
-    }
-    ctx.stroke();
-  }
-  maLine(20, "rgba(251,191,36,.78)");
-  maLine(60, "rgba(96,165,250,.78)");
-
-  // 面积
-  const g = ctx.createLinearGradient(0, pad.t, 0, pad.t + ch);
-  g.addColorStop(0, "rgba(59,130,246,.28)");
-  g.addColorStop(1, "rgba(59,130,246,0)");
-  ctx.beginPath();
-  ctx.moveTo(X(0), Y(closes[0]));
-  for (let i = 1; i < k.length; i++) ctx.lineTo(X(i), Y(closes[i]));
-  ctx.lineTo(X(k.length - 1), pad.t + ch);
-  ctx.lineTo(X(0), pad.t + ch);
-  ctx.closePath();
-  ctx.fillStyle = g;
-  ctx.fill();
-
-  // 线
-  ctx.beginPath();
-  ctx.strokeStyle = "#3b82f6";
-  ctx.lineWidth = 1.6;
-  ctx.moveTo(X(0), Y(closes[0]));
-  for (let i = 1; i < k.length; i++) ctx.lineTo(X(i), Y(closes[i]));
-  ctx.stroke();
-
-  // 日期
-  ctx.fillStyle = "#6b7280";
-  ctx.font = "10px sans-serif";
-  [0, Math.floor(k.length / 2), k.length - 1].forEach((i) => {
-    ctx.textAlign = i === 0 ? "left" : i === k.length - 1 ? "right" : "center";
-    ctx.fillText(k[i].d, X(i), H - 4);
-  });
-
-  ma20.value = (closes.slice(-20).reduce((a, b) => a + b, 0) / Math.min(20, closes.length)).toFixed(2);
-  ma60.value = closes.length >= 60
-    ? (closes.slice(-60).reduce((a, b) => a + b, 0) / 60).toFixed(2)
-    : "—";
-}
-
 onMounted(load);
-watch(() => curTab.value, (v) => { if (v === "chart") nextTick(draw); });
-window.addEventListener("resize", () => { if (curTab.value === "chart") draw(); });
 </script>

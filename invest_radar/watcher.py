@@ -11,7 +11,7 @@ import io
 import json
 import sys
 from datetime import datetime
-from pathlib import Path
+
 
 from . import config, fetcher, store, sync
 from . import notify
