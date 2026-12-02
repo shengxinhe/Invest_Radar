@@ -111,51 +111,130 @@ def _log(m):
 
 # ---------------- 腾讯行情 ----------------
 
-def get_copper_futures(days=60):
-    """
-    M7: 沪铜期货行情（新浪期货，用于中金岭南等有色股的主变量跟踪）。
-    返回 {latest, chg_5d, chg_20d, ma20, ma60, high_1y, low_1y, series}
-    """
+def _cu_from_sina_kline():
+    """源1：新浪期货日K（沪铜主连）。返回 [(date, close), ...] 或 None"""
     import json as _json
     import re as _re
     try:
         r = sess_get(
             "https://stock2.finance.sina.com.cn/futures/api/jsonp.php/"
             "var%20_CU0=/InnerFuturesNewService.getDailyKLine?symbol=CU0",
-            headers={"Referer": "https://finance.sina.com.cn"}, timeout=25)
+            headers={"Referer": "https://finance.sina.com.cn"}, timeout=20)
         m = _re.search(r"\((\[.*\])\)", r.text, _re.S)
         if not m:
             return None
         data = _json.loads(m.group(1))
-        if not data:
-            return None
         series = [(x["d"], float(x["c"])) for x in data if x.get("c")]
-        if len(series) < 2:
-            return None
-        closes = [c for _, c in series]
-        latest = closes[-1]
-
-        def _chg(n):
-            return (latest / closes[-1 - n] - 1) * 100 if len(closes) > n else None
-
-        def _ma(n):
-            return sum(closes[-n:]) / n if len(closes) >= n else None
-
-        return {
-            "symbol": "沪铜主连",
-            "latest": latest,
-            "date": series[-1][0],
-            "chg_1d": _chg(1),
-            "chg_5d": _chg(5),
-            "chg_20d": _chg(20),
-            "ma20": _ma(20),
-            "ma60": _ma(60),
-            "high_1y": max(closes[-250:]) if len(closes) >= 250 else max(closes),
-            "low_1y": min(closes[-250:]) if len(closes) >= 250 else min(closes),
-            "series": series[-days:],
-        }
+        return series or None
     except Exception:
         return None
+
+
+def _cu_from_sina_realtime():
+    """源2：新浪 hq 实时（沪铜连续 nf_CU0）。只返回当日一个点，历史不足。"""
+    import datetime as _dt
+    try:
+        r = sess_get("https://hq.sinajs.cn/list=nf_CU0",
+                     headers={"Referer": "https://finance.sina.com.cn"}, timeout=12)
+        body = r.text if isinstance(r.text, str) else r.content.decode("gbk", "ignore")
+        if "=" not in body:
+            return None
+        inner = body.split("=", 1)[1].strip().strip(";").strip('"')
+        f = inner.split(",")
+        if len(f) < 11:
+            return None
+        cur = float(f[8])          # 最新价
+        prev = float(f[10])        # 昨结算
+        date = f[17] if len(f) > 17 and f[17] else _dt.date.today().isoformat()
+        if cur <= 0:
+            return None
+        out = []
+        if prev > 0:
+            out.append((f"{date}(昨结)", prev))
+        out.append((date, cur))
+        return out
+    except Exception:
+        return None
+
+
+def _cu_from_lme():
+    """源3（兜底）：腾讯伦铜 hf_CAD。不是沪铜，仅当内外盘都拿不到时标注替代。"""
+    try:
+        r = sess_get("https://qt.gtimg.cn/q=hf_CAD", timeout=12)
+        raw = r.text if isinstance(r.text, str) else r.content.decode("gbk", "ignore")
+        vals = raw.split('"')[1].split(",")
+        if len(vals) < 2:
+            return None
+        cur = float(vals[0])
+        pct = float(vals[1])
+        date = vals[12] if len(vals) > 12 else ""
+        return {"latest": cur, "chg_1d": pct, "date": date}
+    except Exception:
+        return None
+
+
+def get_copper_futures(days=60):
+    """
+    M7: 沪铜期货行情，用于中金岭南等有色股的主变量跟踪。
+    多源回退：新浪日K → 新浪实时 → 腾讯伦铜（标注为替代，不换算）
+
+    返回 {latest, chg_1d, chg_5d, chg_20d, ma20, ma60, high_1y, low_1y, series, source}
+    source: "sina_kline" | "sina_rt" | "lme_proxy"
+    """
+    series = _cu_from_sina_kline()
+    source = "sina_kline"
+    if not series:
+        series = _cu_from_sina_realtime()
+        source = "sina_rt"
+
+    if not series:
+        # 兜底：伦铜。明确标注，绝不换算成沪铜
+        lme = _cu_from_lme()
+        if not lme:
+            return None
+        return {
+            "symbol": "伦铜 LME（沪铜不可得，替代指标）",
+            "latest": lme["latest"],
+            "date": lme.get("date", ""),
+            "chg_1d": lme.get("chg_1d"),
+            "chg_5d": None,
+            "chg_20d": None,
+            "ma20": None,
+            "ma60": None,
+            "high_1y": None,
+            "low_1y": None,
+            "series": [],
+            "source": "lme_proxy",
+            "note": "沪铜（新浪/上期所/东财）全部不可得；此为伦铜原始值，未做内外盘换算",
+        }
+
+    closes = [c for _, c in series]
+    latest = closes[-1]
+
+    def _chg(n):
+        return (latest / closes[-1 - n] - 1) * 100 if len(closes) > n else None
+
+    def _ma(n):
+        return sum(closes[-n:]) / n if len(closes) >= n else None
+
+    # 历史不足（如仅实时源的 1-2 个点）时不编造长周期指标
+    enough = len(closes) >= 2
+
+    return {
+        "symbol": "沪铜主连",
+        "latest": latest,
+        "date": series[-1][0],
+        "chg_1d": _chg(1) if enough else None,
+        "chg_5d": _chg(5),
+        "chg_20d": _chg(20),
+        "ma20": _ma(20),
+        "ma60": _ma(60),
+        "high_1y": max(closes[-250:]) if len(closes) >= 250 else None,
+        "low_1y": min(closes[-250:]) if len(closes) >= 250 else None,
+        "series": series[-days:],
+        "source": source,
+        "note": "" if source == "sina_kline" else "历史序列不足，长周期指标未计算",
+    }
 
 
 def get_quote(code):
