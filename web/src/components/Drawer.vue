@@ -1,159 +1,165 @@
 <template>
-  <div class="drawer-mask" @click="$emit('close')"></div>
-  <div class="drawer">
-    <div class="drawer-head">
-      <div class="drawer-title">{{ typeLabel }}</div>
-      <button class="icon-btn" @click="$emit('close')">✕</button>
-    </div>
+  <Transition name="drawer-fade" appear>
+    <div class="drawer-mask" @click="$emit('close')"></div>
+  </Transition>
 
-    <div class="drawer-body">
-      <div v-if="loading" class="loading"><div class="spinner"></div>加载中…</div>
+  <Transition name="drawer-slide" appear>
+    <div class="drawer">
+      <div class="drawer-head">
+        <div class="drawer-title">{{ typeLabel }}</div>
+        <button class="icon-btn" @click="$emit('close')" aria-label="关闭">✕</button>
+      </div>
 
-      <template v-else-if="d">
-        <div class="detail-title">{{ d.title }}</div>
-        <div class="detail-meta">
-          <span>{{ d.date }}</span>
-          <span v-if="d.watch?.name">{{ d.watch.name }}</span>
-          <span :class="'tag ' + levelCls(d.level)">{{ levelLabel(d.level) }}</span>
+      <div class="drawer-body">
+        <div v-if="loading" class="loading">
+          <div class="shimmer-box" style="height:22px;width:75%;margin-bottom:12px"></div>
+          <div class="shimmer-box" style="height:14px;width:45%;margin-bottom:20px"></div>
+          <div class="shimmer-box" style="height:110px;width:100%"></div>
         </div>
 
-        <div v-if="d.content" class="detail-content">{{ d.content }}</div>
-        <div v-else class="empty" style="padding: 20px">
-          这条没有正文<br />
-          <span style="font-size: 12px">点下面「看原文」打开源站</span>
-        </div>
-
-        <!-- AI 区域 -->
-        <div class="card" style="margin-top: 0">
-          <div class="card-title" style="display:flex;justify-content:space-between;align-items:center">
-            <span>AI 解读</span>
-            <button v-if="aiDone && !aiStreaming" class="btn btn-sm" @click="genAI(true)">
-              重新生成
-            </button>
+        <template v-else-if="d">
+          <div class="detail-title">{{ d.title }}</div>
+          <div class="detail-meta">
+            <span>{{ d.date }}</span>
+            <span v-if="d.watch?.name" class="tag t-n">{{ d.watch.name }}</span>
+            <span :class="'tag ' + levelCls(d.level)">{{ levelLabel(d.level) }}</span>
           </div>
 
-          <!-- 流式原文 -->
-          <div v-if="aiStreaming || aiRaw" style="white-space:pre-wrap;font-size:13px;line-height:1.75">{{ aiRaw }}</div>
-          <div v-if="aiStreaming" class="loading" style="padding:12px">
-            <div class="spinner" style="width:14px;height:14px;margin:0"></div>
+          <div v-if="d.content" class="detail-content">{{ d.content }}</div>
+          <div v-else class="empty" style="padding: 20px">
+            这条没有正文<br />
+            <span style="font-size: 12px">点下面「看原文」打开源站</span>
           </div>
-          <div v-else-if="aiError" style="color:#f87171;font-size:12.5px;padding:8px 0">{{ aiError }}</div>
 
-          <!-- 结构化四段 -->
-          <div v-else-if="aiSegs.length" style="font-size: 13px; line-height: 1.75">
-            <div v-for="(seg, i) in aiSegs" :key="i" style="margin-bottom: 12px">
-              <div style="color: var(--dim); font-size: 11px; margin-bottom: 3px">{{ seg.label }}</div>
-              <div>{{ seg.text }}</div>
+          <!-- AI 区域 -->
+          <div class="card card-static" style="margin-top: 0">
+            <div class="card-title">
+              <span>AI 解读</span>
+              <button v-if="aiDone && !aiStreaming" class="btn btn-sm" @click="genAI(true)">
+                重新生成
+              </button>
             </div>
-            <div v-if="aiCached" class="tag t-note" style="margin-top:4px">已解读过（缓存）</div>
-          </div>
 
-          <!-- 未解读 -->
-          <div v-else-if="!aiStreaming && !aiRaw && !aiError" style="color: var(--dim); font-size: 12.5px; line-height: 1.7">
-            <button class="btn btn-primary btn-sm" style="width:100%" @click="genAI(false)">
-              ⚡ AI 解读这条
-            </button>
-            <div class="ai-note">输出四段：这是什么 / 为什么重要 / 跟你的 thesis 什么关系 / 原文重点</div>
-          </div>
-        </div>
+            <div v-if="aiStreaming || aiRaw" style="white-space:pre-wrap;font-size:13px;line-height:1.75">{{ aiRaw }}</div>
+            <div v-if="aiStreaming" class="loading" style="padding:12px">
+              <div class="spinner" style="width:14px;height:14px;margin:0"></div>
+            </div>
+            <div v-else-if="aiError" style="color:var(--up);font-size:12.5px;padding:8px 0">{{ aiError }}</div>
 
-        <!-- 深度论证（多空辩论） -->
-        <div class="card" style="margin-top:12px">
-          <div class="card-title" style="display:flex;justify-content:space-between;align-items:center">
-            <span>多空辩论</span>
-            <button v-if="debateDone" class="btn btn-sm" @click="runDebate">重跑</button>
-          </div>
-          <button v-if="!debateDone && !debateStreaming" class="btn btn-sm"
-                  style="width:100%" @click="runDebate">⚖ 三视角深度论证（看多 vs 看空 → 裁决）</button>
-          <div v-if="debateStreaming" style="font-size:13px;line-height:1.75">
-            <div v-for="seg in debateSegs" :key="seg.key" style="margin-bottom:12px">
-              <div style="font-size:11px;margin-bottom:4px"
-                   :style="{color: seg.key==='bull' ? 'var(--up)' : seg.key==='bear' ? 'var(--down)' : 'var(--accent)'}">
-                {{ seg.label }} {{ seg.streaming ? "…" : "" }}
+            <div v-else-if="aiSegs.length" style="font-size: 13px; line-height: 1.75">
+              <div v-for="(seg, i) in aiSegs" :key="i" style="margin-bottom: 12px">
+                <div style="color: var(--dim); font-size: 11px; margin-bottom: 3px">{{ seg.label }}</div>
+                <div>{{ seg.text }}</div>
               </div>
-              <div style="white-space:pre-wrap">{{ seg.text }}<span v-if="seg.streaming" style="opacity:.5">▌</span></div>
+              <div v-if="aiCached" class="tag t-note" style="margin-top:4px">已解读过（缓存）</div>
+            </div>
+
+            <div v-else-if="!aiStreaming && !aiRaw && !aiError" style="color: var(--dim); font-size: 12.5px; line-height: 1.7">
+              <button class="btn btn-primary btn-sm" style="width:100%" @click="genAI(false)">
+                ⚡ AI 解读这条
+              </button>
+              <div class="ai-note">输出四段：这是什么 / 为什么重要 / 跟你的 thesis 什么关系 / 原文重点</div>
             </div>
           </div>
-          <div v-else-if="debateDone" style="font-size:13px;line-height:1.75">
-            <div v-for="seg in debateSegs" :key="seg.key" style="margin-bottom:12px">
-              <div style="font-size:11px;margin-bottom:4px"
-                   :style="{color: seg.key==='bull' ? 'var(--up)' : seg.key==='bear' ? 'var(--down)' : 'var(--accent)'}">
-                {{ seg.label }}
+
+          <!-- 深度论证（多空辩论） -->
+          <div class="card card-static" style="margin-top:12px">
+            <div class="card-title">
+              <span>多空辩论</span>
+              <button v-if="debateDone" class="btn btn-sm" @click="runDebate">重跑</button>
+            </div>
+            <button v-if="!debateDone && !debateStreaming" class="btn btn-sm"
+                    style="width:100%" @click="runDebate">⚖ 三视角深度论证（看多 vs 看空 → 裁决）</button>
+            <div v-if="debateStreaming" style="font-size:13px;line-height:1.75">
+              <div v-for="seg in debateSegs" :key="seg.key" style="margin-bottom:12px">
+                <div style="font-size:11px;margin-bottom:4px"
+                     :style="{color: seg.key==='bull' ? 'var(--up)' : seg.key==='bear' ? 'var(--down)' : 'var(--accent)'}">
+                  {{ seg.label }} {{ seg.streaming ? "…" : "" }}
+                </div>
+                <div style="white-space:pre-wrap">{{ seg.text }}<span v-if="seg.streaming" style="opacity:.5">▌</span></div>
               </div>
-              <div style="white-space:pre-wrap">{{ seg.text }}</div>
+            </div>
+            <div v-else-if="debateDone" style="font-size:13px;line-height:1.75">
+              <div v-for="seg in debateSegs" :key="seg.key" style="margin-bottom:12px">
+                <div style="font-size:11px;margin-bottom:4px"
+                     :style="{color: seg.key==='bull' ? 'var(--up)' : seg.key==='bear' ? 'var(--down)' : 'var(--accent)'}">
+                  {{ seg.label }}
+                </div>
+                <div style="white-space:pre-wrap">{{ seg.text }}</div>
+              </div>
+            </div>
+            <div v-if="debateError" style="color:var(--up);font-size:12.5px">{{ debateError }}</div>
+            <div class="ai-note">三视角仅供参考，非投资建议</div>
+          </div>
+
+          <!-- 追问 -->
+          <div class="card card-static" v-if="aiDone || aiSegs.length || d.content">
+            <div class="card-title">追问</div>
+            <div v-for="(m, i) in chatLog" :key="i"
+                 :class="m.role === 'user' ? 'chat-user' : 'chat-ai'"
+                 style="font-size:13px;line-height:1.7;margin-bottom:10px;white-space:pre-wrap">
+              <div v-if="m.role==='user'" style="color:var(--accent);font-size:11px;margin-bottom:2px;font-weight:600">我</div>
+              <div v-else style="color:var(--dim);font-size:11px;margin-bottom:2px">AI（{{ chatModel }}）</div>
+              <div>{{ m.content }}</div>
+            </div>
+            <div v-if="chatStreaming" style="white-space:pre-wrap;font-size:13px;line-height:1.7">{{ chatRaw }}<span style="opacity:.5">▌</span></div>
+            <div style="display:flex;gap:8px;margin-top:8px">
+              <input
+                v-model="chatQ"
+                placeholder="针对这条内容追问…"
+                style="flex:1;background:var(--panel2);border:1px solid var(--line);
+                       border-radius:8px;padding:9px 11px;outline:none"
+                @keyup.enter="ask"
+              />
+              <button class="btn btn-primary btn-sm" @click="ask" :disabled="chatStreaming || !chatQ.trim()">发送</button>
+            </div>
+            <div class="ai-note">追问用 deepseek-reasoner（深度模型），消耗较大</div>
+          </div>
+
+          <!-- 同公司其他 -->
+          <div v-if="d.siblings?.length" class="card card-static">
+            <div class="card-title">同期其他</div>
+            <div v-for="s in d.siblings" :key="s.id" class="entry" style="padding: 8px 0">
+              <div class="entry-dot" :style="{ background: levelDot(s.level) }"></div>
+              <div class="entry-body">
+                <div class="entry-title" style="font-size: 12.5px">{{ s.title }}</div>
+                <div class="entry-meta"><span>{{ s.date }}</span></div>
+              </div>
             </div>
           </div>
-          <div v-if="debateError" style="color:#FF5C7A;font-size:12.5px">{{ debateError }}</div>
-          <div class="ai-note">三视角仅供参考，非投资建议</div>
-        </div>
 
-        <!-- 追问 -->
-        <div class="card" v-if="aiDone || aiSegs.length || d.content">
-          <div class="card-title">追问</div>
-          <div v-for="(m, i) in chatLog" :key="i"
-               :class="m.role === 'user' ? 'chat-user' : 'chat-ai'"
-               style="font-size:13px;line-height:1.7;margin-bottom:10px;white-space:pre-wrap">
-            <div v-if="m.role==='user'" style="color:#93c5fd;font-size:11px;margin-bottom:2px">我</div>
-            <div v-else style="color:var(--dim);font-size:11px;margin-bottom:2px">AI（{{ chatModel }}）</div>
-            <div>{{ m.content }}</div>
+          <div class="ai-note">
+            内容来自第三方公开数据，以原始公告为准<br />
+            不构成投资建议
           </div>
-          <div v-if="chatStreaming" style="white-space:pre-wrap;font-size:13px;line-height:1.7">{{ chatRaw }}<span style="opacity:.5">▌</span></div>
-          <div style="display:flex;gap:8px;margin-top:8px">
-            <input
-              v-model="chatQ"
-              placeholder="针对这条内容追问…"
-              style="flex:1;background:var(--panel2);border:1px solid var(--line);
-                     border-radius:8px;padding:9px 11px;outline:none"
-              @keyup.enter="ask"
-            />
-            <button class="btn btn-primary btn-sm" @click="ask" :disabled="chatStreaming || !chatQ.trim()">发送</button>
-          </div>
-          <div class="ai-note">追问用 deepseek-reasoner（深度模型），消耗较大</div>
-        </div>
+        </template>
+      </div>
 
-        <!-- 同公司其他 -->
-        <div v-if="d.siblings?.length" class="card">
-          <div class="card-title">同期其他</div>
-          <div v-for="s in d.siblings" :key="s.id" class="entry" style="padding: 8px 0">
-            <div class="entry-dot" :style="{ background: levelDot(s.level) }"></div>
-            <div class="entry-body">
-              <div class="entry-title" style="font-size: 12.5px">{{ s.title }}</div>
-              <div class="entry-meta"><span>{{ s.date }}</span></div>
-            </div>
-          </div>
-        </div>
-
-        <div class="ai-note">
-          内容来自第三方公开数据，以原始公告为准<br />
-          不构成投资建议
-        </div>
-      </template>
+      <div class="drawer-foot">
+        <a
+          v-if="d?.url"
+          class="btn btn-primary"
+          :href="d.url"
+          target="_blank"
+          rel="noopener"
+        >看原文</a>
+        <a
+          v-else
+          class="btn"
+          :href="searchUrl"
+          target="_blank"
+          rel="noopener"
+        >全网搜索</a>
+        <a
+          v-if="d?.url"
+          class="btn"
+          :href="searchUrl"
+          target="_blank"
+          rel="noopener"
+        >雪球搜索</a>
+      </div>
     </div>
-
-    <div class="drawer-foot">
-      <a
-        v-if="d?.url"
-        class="btn btn-primary"
-        :href="d.url"
-        target="_blank"
-        rel="noopener"
-      >看原文</a>
-      <a
-        v-else
-        class="btn"
-        :href="searchUrl"
-        target="_blank"
-        rel="noopener"
-      >全网搜索</a>
-      <a
-        v-if="d?.url"
-        class="btn"
-        :href="searchUrl"
-        target="_blank"
-        rel="noopener"
-      >雪球搜索</a>
-    </div>
-  </div>
+  </Transition>
 </template>
 
 <script setup>
@@ -167,7 +173,6 @@ defineEmits(["close"]);
 const d = ref(null);
 const loading = ref(true);
 
-// AI 解读状态
 const aiRaw = ref("");
 const aiSegs = ref([]);
 const aiStreaming = ref(false);
@@ -179,18 +184,16 @@ let aiAbort = new AbortController();
 let chatAbort = new AbortController();
 let debateAbort = new AbortController();
 
-// 追问状态
 const chatQ = ref("");
 const chatLog = ref([]);
 const chatRaw = ref("");
 const chatStreaming = ref(false);
 const chatModel = ref("reasoner");
 
-// 多空辩论状态
 const debateStreaming = ref(false);
 const debateDone = ref(false);
 const debateError = ref("");
-const debateSegs = ref([]);   // [{key:'bull'|'bear'|'judge', label, text, streaming}]
+const debateSegs = ref([]);
 
 const ai = computed(() => d.value?.ai || null);
 
@@ -205,7 +208,6 @@ const aiSegs0 = computed(() => {
   ].filter((x) => x.text);
 });
 
-// 页面初始时如果有缓存，直接展示四段
 watch(() => d.value, (v) => {
   if (v?.ai) {
     aiSegs.value = aiSegs0.value;
@@ -246,7 +248,6 @@ async function genAI(force) {
         onStart: (m) => { if (m.cached) aiCached.value = true; },
         onChunk: (t) => { aiRaw.value += t; },
         onSegment: (k, label, text) => {
-          // 用 key 去重：同一段多次推送时覆盖
           const i = aiSegs.value.findIndex((s) => s.key === k);
           if (i >= 0) aiSegs.value[i].text = text;
           else aiSegs.value.push({ key: k, label, text });
@@ -284,7 +285,6 @@ async function ask() {
     chatLog.value.push({ role: "assistant", content: "⚠ " + e.message });
   } finally {
     chatStreaming.value = false;
-    // 滚到底
     requestAnimationFrame(() => {
       document.querySelector(".drawer-body")?.scrollTo(0, 1e9);
     });
@@ -335,9 +335,31 @@ onMounted(async () => {
 });
 
 onUnmounted(() => {
-  // M2: 离页取消所有进行中的流式请求
   aiAbort.abort();
   chatAbort.abort();
   debateAbort.abort();
 });
 </script>
+
+<style scoped>
+.drawer-fade-enter-active,
+.drawer-fade-leave-active {
+  transition: opacity 0.25s ease;
+}
+.drawer-fade-enter-from,
+.drawer-fade-leave-to {
+  opacity: 0;
+}
+
+.drawer-slide-enter-active {
+  transition: transform 0.36s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.25s ease;
+}
+.drawer-slide-leave-active {
+  transition: transform 0.24s ease-in, opacity 0.2s ease;
+}
+.drawer-slide-enter-from,
+.drawer-slide-leave-to {
+  transform: translateX(36px) scale(0.98);
+  opacity: 0;
+}
+</style>

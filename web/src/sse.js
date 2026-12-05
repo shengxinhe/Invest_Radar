@@ -5,7 +5,7 @@
 
 export async function readSSE(response, handlers = {}, signal) {
   const {
-    onStart, onChunk, onSegment, onProgress, onWarning, onError, onDone,
+    onStart, onChunk, onSegment, onProgress, onWarning, onError, onDone, onEvent,
   } = handlers;
 
   if (!response.body) {
@@ -38,7 +38,9 @@ export async function readSSE(response, handlers = {}, signal) {
       case "warning": onWarning?.(m); break;
       case "error": onError?.(m); break;
       case "done": onDone?.(m); break;
-      default: onWarning?.({ msg: `未知事件类型 ${m.type}`, raw: payload.slice(0, 80) });
+      default:
+        if (onEvent) onEvent(m);
+        else onWarning?.({ msg: `未知事件类型 ${m.type}`, raw: payload.slice(0, 80) });
     }
   };
 

@@ -1,24 +1,29 @@
 <template>
   <div>
-    <div v-if="loading" class="loading">
-      <div class="spinner"></div>
-      加载行情…
+    <div v-if="loading" class="card card-static">
+      <div class="shimmer-box" style="height:28px;width:40%;margin-bottom:12px"></div>
+      <div class="shimmer-box" style="height:44px;width:28%;margin-bottom:16px"></div>
+      <div class="grid">
+        <div class="shimmer-box" style="height:54px"></div>
+        <div class="shimmer-box" style="height:54px"></div>
+        <div class="shimmer-box" style="height:54px"></div>
+      </div>
     </div>
 
     <template v-else>
-      <!-- ===== 区1 公司概览 ===== -->
-      <div class="card">
-        <div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 12px">
+      <!-- ===== 个股 Hero 看板 ===== -->
+      <div class="card card-static hero-card">
+        <div class="hero-top">
           <div style="min-width: 0">
-            <div style="font-size: 17px; font-weight: 600; display: flex; align-items: center; gap: 8px">
-              {{ info.name }}
-              <span class="wi-code">{{ code }}</span>
+            <div class="hero-title-row">
+              <button class="icon-btn" @click="$emit('back')" title="返回">‹</button>
+              <h1 class="hero-name">{{ info.name }}</h1>
+              <span class="wi-code num">{{ code }}</span>
               <span v-if="info.in_watch" class="tag t-n">{{ info.watch?.role || "已关注" }}</span>
             </div>
-            <div style="color: var(--text-2); font-size: 11.5px; margin-top: 4px">
+            <div class="hero-sub">
               {{ info.industry || "行业未收录" }} · {{ marketLabel }}
             </div>
-            <!-- 数据新鲜度（含各源状态） -->
             <div v-if="info.freshness" class="fresh-tag" :data-st="info.freshness.status">
               <span class="fresh-dot"></span>
               行情 {{ info.freshness.at || "—" }}
@@ -26,27 +31,22 @@
               <span v-else-if="info.freshness.status === 'delayed'">（延迟）</span>
               <span v-else-if="info.freshness.status === 'missing'">（无数据）</span>
             </div>
-            <div v-if="info.sources" class="src-row">
-              <span v-for="(v, k) in info.sources" :key="k" class="src-item" :data-st="v">
-                {{ srcLabel(k) }}<i></i>
-              </span>
-            </div>
           </div>
-          <div style="text-align: right; flex-shrink: 0">
-            <div style="font-size: 24px; font-weight: 600; font-variant-numeric: tabular-nums"
-                 :class="pctCls(info.quote?.pct)">
+
+          <div class="hero-quote">
+            <div class="hero-price num" :class="pctCls(info.quote?.pct)">
               {{ info.quote?.price ?? "—" }}
             </div>
-            <div style="font-size: 13px; font-variant-numeric: tabular-nums"
-                 :class="pctCls(info.quote?.pct)">
+            <div class="hero-pct-pill num" :class="pctCls(info.quote?.pct)">
               {{ fmtPct(info.quote?.pct) }}
             </div>
           </div>
         </div>
 
-        <div class="grid" style="margin-top: 14px">
+        <!-- 核心盘口指标网格 -->
+        <div class="hero-metrics">
           <div class="metric">
-            <div class="k">市值</div>
+            <div class="k">总市值</div>
             <div class="v">{{ info.quote?.mcap_yi ? info.quote.mcap_yi.toFixed(0) + "亿" : "—" }}</div>
           </div>
           <div class="metric">
@@ -57,164 +57,179 @@
             <div class="k">PB</div>
             <div class="v">{{ info.quote?.pb ? info.quote.pb.toFixed(2) : "—" }}</div>
           </div>
+          <div class="metric">
+            <div class="k">最高 / 最低</div>
+            <div class="v">{{ info.quote?.high ?? "—" }} / {{ info.quote?.low ?? "—" }}</div>
+          </div>
+          <div class="metric">
+            <div class="k">成交量</div>
+            <div class="v">{{ info.quote?.volume ? fmtShares(info.quote.volume) : "—" }}</div>
+          </div>
+          <div class="metric">
+            <div class="k">换手率</div>
+            <div class="v">{{ info.quote?.turnover != null ? info.quote.turnover + "%" : "—" }}</div>
+          </div>
         </div>
 
-        <div v-if="info.trend" style="margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--border-1)">
-          <div style="font-size: 13px; font-weight: 500; margin-bottom: 6px">
-            {{ info.trend.verdict }}
-          </div>
+        <div v-if="info.trend" class="hero-verdict">
+          <div style="font-size: 13px; font-weight: 600; margin-bottom: 4px">{{ info.trend.verdict }}</div>
           <div style="color: var(--text-2); font-size: 12px; line-height: 1.7">
             <div v-for="(p, i) in info.trend.points" :key="i">· {{ p }}</div>
           </div>
         </div>
       </div>
 
-      <!-- 未关注 → 添加 -->
-      <div v-if="!info.in_watch" class="card">
-        <div style="font-size: 13px; margin-bottom: 10px">还没关注这只票</div>
+      <!-- 关注操作 -->
+      <div v-if="!info.in_watch" class="card card-static">
+        <div style="font-size: 13px; font-weight: 600; margin-bottom: 10px">加入自选监控</div>
         <input
           v-model="thesis"
           placeholder="写一句投资逻辑（这票靠什么赚钱？）"
           style="width: 100%; background: var(--panel2); border: 1px solid var(--line);
-                 border-radius: 8px; padding: 9px 11px; outline: none; margin-bottom: 8px"
+                 border-radius: 10px; padding: 9px 11px; outline: none; margin-bottom: 10px"
         />
         <div style="display: flex; gap: 8px">
           <button class="btn btn-primary" @click="addWatch">加入关注池</button>
           <button class="btn" @click="sync">抓取全部数据</button>
         </div>
       </div>
-
-      <!-- 已关注 → 刷新 -->
-      <div v-else style="display: flex; gap: 8px; margin-bottom: 10px">
+      <div v-else style="display: flex; gap: 8px; margin-bottom: 14px">
         <button class="btn btn-sm" @click="sync" :disabled="syncing">
           {{ syncing ? "抓取中…" : "刷新数据" }}
         </button>
         <button class="btn btn-sm" @click="removeWatch">取消关注</button>
       </div>
 
-      <!-- Tabs -->
-      <div class="tabs">
-        <div
-          v-for="t in tabList"
-          :key="t.key"
-          class="tab"
-          :class="{ active: curTab === t.key }"
-          @click="switchTab(t.key)"
+      <!-- ===== 分段胶囊控制器（Segmented Control） ===== -->
+      <div class="seg-control">
+        <div class="seg-slider" :style="{ transform: `translateX(${segIndex * 100}%)` }"></div>
+        <button
+          v-for="(s, idx) in segOptions"
+          :key="s.key"
+          class="seg-btn"
+          :class="{ active: segIndex === idx }"
+          @click="selectSeg(s.key)"
         >
-          {{ t.label }}<span v-if="t.n" style="opacity: 0.55"> {{ t.n }}</span>
+          {{ s.label }}
+        </button>
+      </div>
+
+      <!-- 1. K线技术分析 -->
+      <div v-if="mainMode === 'kline'" class="card card-static" style="padding:14px">
+        <div ref="klineWrapRef" class="kline-light-wrap">
+          <KLinePanel :code="code" />
         </div>
       </div>
 
-      <!-- 走势 -->
-      <div v-if="curTab === 'chart'" class="card" style="padding:12px 8px 8px">
-        <KLinePanel :code="code" />
-      </div>
-
-      <!-- 概览 -->
-      <div v-else-if="curTab === 'overview'" class="card">
-        <div class="card-title">估值</div>
-        <div style="color: var(--dim); font-size: 13px; line-height: 1.8">
-          <div v-for="(v, i) in info.valuation" :key="i">· {{ v }}</div>
-          <div v-if="!info.valuation?.length">暂无</div>
-        </div>
-      </div>
-
-      <!-- 词条列表（含状态管理） -->
-      <div v-else-if="['notice', 'news', 'qa', 'report'].includes(curTab)" class="card">
-        <div style="display: flex; gap: 6px; margin-bottom: 10px; flex-wrap: wrap">
-          <button
-            v-for="f in filters"
-            :key="f.key"
-            class="btn btn-sm"
-            :class="{ 'btn-primary': filter === f.key }"
-            @click="setFilter(f.key)"
+      <!-- 2. 雷达异动与基本面 -->
+      <div v-else-if="mainMode === 'fundamental'">
+        <div class="tabs">
+          <div
+            v-for="t in tabList"
+            :key="t.key"
+            class="tab"
+            :class="{ active: curTab === t.key }"
+            @click="switchTab(t.key)"
           >
-            {{ f.label }}
-          </button>
-          <button
-            v-for="s in statusFilters"
-            :key="s.key"
-            class="btn btn-sm"
-            :class="{ 'btn-primary': statusFilter === s.key }"
-            @click="setStatusFilter(s.key)"
-          >
-            {{ s.label }}
-          </button>
-        </div>
-
-        <div v-if="entriesLoading" class="loading"><div class="spinner"></div>加载中…</div>
-        <div v-else-if="!entries.length && !(curTab === 'news' && marketNews.length)" class="empty">
-          {{ emptyText }}
-        </div>
-        <template v-else>
-          <!-- 多选操作条 -->
-          <div v-if="selected.length" style="display:flex;gap:8px;align-items:center;
-               padding:8px 0;margin-bottom:4px;position:sticky;top:0;background:var(--panel);z-index:5">
-            <span style="color:var(--dim);font-size:12px">已选 {{ selected.length }}</span>
-            <button class="btn btn-primary btn-sm" @click="batchAsk" :disabled="batchStreaming">
-              {{ batchStreaming ? "AI 分析中…" : "⚡ 一起问 AI" }}
-            </button>
-            <button class="btn btn-sm" @click="selected = []">取消</button>
+            {{ t.label }}<span v-if="t.n" style="opacity: 0.65"> {{ t.n }}</span>
           </div>
-          <div v-if="batchResult" class="card" style="background:#1a2233;border-color:#2a3a55">
-            <div class="card-title">AI 批量点评（{{ batchCount }} 条）</div>
-            <div style="white-space:pre-wrap;font-size:13px;line-height:1.75">{{ batchResult }}</div>
-            <div class="ai-note">AI 生成，非投资建议；以原始公告为准</div>
+        </div>
+
+        <div v-if="curTab === 'overview'" class="card card-static">
+          <div class="card-title">估值摘要</div>
+          <div style="color: var(--dim); font-size: 13px; line-height: 1.8">
+            <div v-for="(v, i) in info.valuation" :key="i">· {{ v }}</div>
+            <div v-if="!info.valuation?.length">暂无估值摘要</div>
+          </div>
+        </div>
+
+        <div v-else-if="['notice', 'news', 'qa', 'report'].includes(curTab)" class="card card-static">
+          <div style="display: flex; gap: 6px; margin-bottom: 10px; flex-wrap: wrap">
+            <button
+              v-for="f in filters"
+              :key="f.key"
+              class="btn btn-sm"
+              :class="{ 'btn-primary': filter === f.key }"
+              @click="setFilter(f.key)"
+            >{{ f.label }}</button>
+            <button
+              v-for="s in statusFilters"
+              :key="s.key"
+              class="btn btn-sm"
+              :class="{ 'btn-primary': statusFilter === s.key }"
+              @click="setStatusFilter(s.key)"
+            >{{ s.label }}</button>
           </div>
 
-          <div v-for="e in entries" :key="e.id" class="entry" style="gap:8px"
-               :class="{ 'is-read': e.is_read }">
-            <input
-              type="checkbox"
-              :checked="selected.includes(e.id)"
-              @change="toggleSel(e.id)"
-              style="width:16px;height:16px;accent-color:#5EEAD4;margin-top:5px;flex-shrink:0"
-            />
-            <div class="entry-dot" :style="{ background: levelDot(e.level) }"></div>
-            <div class="entry-body" @click="$emit('open-entry', e.id)">
-              <div class="entry-title">{{ e.title }}</div>
-              <div class="entry-meta">
-                <span>{{ e.date }}</span>
-                <span v-if="e.type === 'report'">研报</span>
-                <span v-if="e.status && e.status !== 'unread'" class="st-chip" :data-st="e.status">
-                  {{ statusLabel(e.status) }}
-                </span>
+          <div v-if="entriesLoading" class="loading"><div class="spinner"></div>加载中…</div>
+          <div v-else-if="!entries.length && !(curTab === 'news' && marketNews.length)" class="empty">
+            {{ emptyText }}
+          </div>
+          <template v-else>
+            <div v-if="selected.length" style="display:flex;gap:8px;align-items:center;padding:8px 0;margin-bottom:4px">
+              <span style="color:var(--dim);font-size:12px">已选 {{ selected.length }}</span>
+              <button class="btn btn-primary btn-sm" @click="batchAsk" :disabled="batchStreaming">
+                {{ batchStreaming ? "AI 分析中…" : "⚡ 一起问 AI" }}
+              </button>
+              <button class="btn btn-sm" @click="selected = []">取消</button>
+            </div>
+            <div v-if="batchResult" class="daily-box" style="margin-bottom:12px">
+              <div class="card-title">AI 批量点评（{{ batchCount }} 条）</div>
+              <div style="white-space:pre-wrap;font-size:13px;line-height:1.75">{{ batchResult }}</div>
+            </div>
+
+            <div v-for="e in entries" :key="e.id" class="entry" :class="{ 'is-read': e.is_read }">
+              <input
+                type="checkbox"
+                :checked="selected.includes(e.id)"
+                @change="toggleSel(e.id)"
+                style="width:16px;height:16px;accent-color:var(--accent);margin-top:5px;flex-shrink:0"
+              />
+              <div class="entry-dot" :style="{ background: levelDot(e.level) }"></div>
+              <div class="entry-body" @click="$emit('open-entry', e.id)">
+                <div class="entry-title">{{ e.title }}</div>
+                <div class="entry-meta">
+                  <span>{{ e.date }}</span>
+                  <span v-if="e.type === 'report'">研报</span>
+                  <span v-if="e.status && e.status !== 'unread'" class="tag t-n">{{ statusLabel(e.status) }}</span>
+                </div>
+              </div>
+              <button class="icon-btn" @click.stop="cycleStatus(e)" :title="'当前：' + statusLabel(e.status)">
+                {{ statusIcon(e.status) }}
+              </button>
+            </div>
+          </template>
+        </div>
+
+        <template v-else-if="curTab === 'chip'">
+          <div v-if="chipLoading" class="loading"><div class="spinner"></div>加载中…</div>
+          <template v-else>
+            <div v-if="chip.holders?.length" class="card card-static">
+              <div class="card-title">股东户数（筹码集中度）</div>
+              <div class="grid-2">
+                <div class="metric">
+                  <div class="k">户数</div>
+                  <div class="v">{{ Number(chip.holders[0].num).toLocaleString() }}</div>
+                </div>
+                <div class="metric">
+                  <div class="k">环比</div>
+                  <div class="v" :class="chip.holders[0].ratio > 0 ? 'up' : 'down'">
+                    {{ chip.holders[0].ratio > 0 ? "+" : "" }}{{ Number(chip.holders[0].ratio).toFixed(2) }}%
+                  </div>
+                </div>
               </div>
             </div>
-            <!-- 状态快捷切换 -->
-            <button class="st-quick" @click.stop="cycleStatus(e)" :title="'当前：' + statusLabel(e.status)">
-              {{ statusIcon(e.status) }}
-            </button>
-          </div>
-        </template>
-
-        <!-- 新闻页：补市场快讯 -->
-        <template v-if="curTab === 'news'">
-          <div v-if="!entries.length" style="color: var(--dim); font-size: 12px;
-               padding: 10px 0 14px; line-height: 1.7; border-bottom: 1px solid var(--line)">
-            该股近期没有命中个股新闻。<br />
-            东财个股新闻接口已下线，现在从全市场快讯里按名称/代码过滤，命中率有限。
-          </div>
-          <template v-if="marketNews.length">
-            <div style="color: var(--dim); font-size: 11px; margin: 14px 0 6px">
-              市场快讯（大盘背景）
-            </div>
-            <div v-for="(m, i) in marketNews" :key="'m' + i" class="entry"
-                 @click="openUrl(m.url)">
-              <div class="entry-dot" style="background: #374151"></div>
-              <div class="entry-body">
-                <div class="entry-title">{{ m.title }}</div>
-                <div class="entry-meta"><span>{{ m.date }}</span></div>
-              </div>
+            <div v-if="!chip.holders?.length && !chip.margin?.length && !chip.lockup?.length" class="empty">
+              暂无筹码数据
             </div>
           </template>
         </template>
       </div>
 
-      <!-- ===== 区5 投资逻辑 ===== -->
-      <div v-else-if="curTab === 'thesis'" class="card">
+      <!-- 3. AI 深度研报 -->
+      <div v-else-if="mainMode === 'ai'" class="card card-static">
         <div class="card-title">当前 Thesis（第 {{ thesisVer }} 版）</div>
-        <div v-if="info.watch?.thesis" class="detail-content" style="margin-bottom:12px">
+        <div v-if="info.watch?.thesis" class="daily-box" style="margin-bottom:12px">
           {{ info.watch.thesis }}
         </div>
         <div v-else class="empty" style="padding:16px">尚未设定投资逻辑</div>
@@ -227,20 +242,16 @@
           </button>
         </div>
 
-        <!-- 复盘结果 -->
         <div v-if="reviewText" class="daily-box" style="margin-bottom:14px;white-space:pre-wrap">
           {{ reviewText }}
-          <div class="ai-note">已归档到 AI 报告</div>
         </div>
 
         <div class="card-title">历史版本</div>
-        <div v-if="!thesisHistory.length" class="empty" style="padding:16px">
-          暂无修改记录
-        </div>
+        <div v-if="!thesisHistory.length" class="empty" style="padding:16px">暂无修改记录</div>
         <div v-for="h in thesisHistory" :key="h.id" class="th-item">
           <div class="th-head">
             <span>{{ fmtTs(h.changed_at) }}</span>
-            <span v-if="h.reason" class="th-reason">{{ h.reason }}</span>
+            <span v-if="h.reason">{{ h.reason }}</span>
           </div>
           <div class="th-diff">
             <div class="th-old">− {{ h.thesis_old || "（空）" }}</div>
@@ -248,80 +259,14 @@
           </div>
         </div>
       </div>
-
-      <!-- 筹码 -->
-      <template v-else-if="curTab === 'chip'">
-        <div v-if="chipLoading" class="loading"><div class="spinner"></div>加载中…</div>
-        <template v-else>
-          <div v-if="chip.holders?.length" class="card">
-            <div class="card-title">股东户数（筹码集中度）</div>
-            <div class="grid-2">
-              <div class="metric">
-                <div class="k">户数</div>
-                <div class="v">{{ Number(chip.holders[0].num).toLocaleString() }}</div>
-              </div>
-              <div class="metric">
-                <div class="k">环比</div>
-                <div class="v" :class="chip.holders[0].ratio > 0 ? 'up' : 'down'">
-                  {{ chip.holders[0].ratio > 0 ? "+" : "" }}{{ Number(chip.holders[0].ratio).toFixed(2) }}%
-                </div>
-              </div>
-            </div>
-            <div style="color: var(--dim); font-size: 11px; margin-top: 10px">
-              户数减少 = 筹码集中（偏多）；增加 = 分散
-            </div>
-          </div>
-
-          <div v-if="chip.margin?.length" class="card">
-            <div class="card-title">融资融券</div>
-            <table style="width: 100%; font-size: 12.5px">
-              <tr style="color: var(--dim); text-align: left">
-                <th style="padding: 4px 0; font-weight: 400">日期</th>
-                <th style="font-weight: 400">融资余额</th>
-                <th style="font-weight: 400">净买入</th>
-              </tr>
-              <tr v-for="m in chip.margin.slice(0, 5)" :key="m.date">
-                <td style="padding: 5px 0; color: var(--dim)">{{ m.date }}</td>
-                <td>{{ fmtMoney(m.rzye) }}</td>
-                <td :class="m.rzjme > 0 ? 'up' : 'down'">{{ fmtMoney(m.rzjme) }}</td>
-              </tr>
-            </table>
-          </div>
-
-          <div v-if="chip.lockup?.length" class="card">
-            <div class="card-title">限售解禁</div>
-            <div v-for="x in chip.lockup" :key="x.date" style="padding: 6px 0; font-size: 12.5px; display: flex; justify-content: space-between">
-              <span>{{ x.date }}</span>
-              <span style="color: var(--dim)">{{ fmtShares(x.shares) }} / {{ x.ratio }}%</span>
-              <span v-if="x.future" class="tag t-risk">待解禁</span>
-              <span v-else class="tag t-n">已过</span>
-            </div>
-          </div>
-
-          <div v-if="chip.lhb?.length" class="card">
-            <div class="card-title">龙虎榜</div>
-            <div v-for="(x, i) in chip.lhb.slice(0, 5)" :key="i" style="padding: 6px 0; font-size: 12.5px">
-              <div style="display: flex; justify-content: space-between">
-                <span>{{ x.date }}</span>
-                <span :class="x.net > 0 ? 'up' : 'down'">{{ fmtMoney(x.net) }}</span>
-              </div>
-              <div style="color: var(--dim); font-size: 11px; margin-top: 2px">{{ x.reason }}</div>
-            </div>
-          </div>
-
-          <div v-if="!chip.holders?.length && !chip.margin?.length && !chip.lockup?.length" class="empty">
-            暂无筹码数据
-          </div>
-        </template>
-      </template>
     </template>
   </div>
 </template>
 
 <script setup>
-import { ref, computed, onMounted, watch } from "vue";
+import { ref, computed, onMounted, nextTick } from "vue";
 import { API_BASE } from "../env.js";
-import { api, pctCls, fmtPct, fmtMoney, fmtShares, levelDot } from "../api.js";
+import { api, pctCls, fmtPct, fmtShares, levelDot } from "../api.js";
 import { postSSE } from "../sse.js";
 import KLinePanel from "./kline/KLinePanel.vue";
 
@@ -332,23 +277,110 @@ const info = ref({});
 const loading = ref(true);
 const syncing = ref(false);
 const thesis = ref("");
-const curTab = ref("overview");
 
+const mainMode = ref("kline");
+const segOptions = [
+  { key: "kline", label: "K线技术分析" },
+  { key: "fundamental", label: "雷达异动与基本面" },
+  { key: "ai", label: "AI 深度研报" },
+];
+const segIndex = computed(() => Math.max(0, segOptions.findIndex((s) => s.key === mainMode.value)));
+
+function selectSeg(k) {
+  mainMode.value = k;
+  if (k === "ai" && !thesisHistory.value.length) loadThesisHistory();
+  if (k === "kline") nextTick(applyLightKlineTheme);
+}
+
+const klineWrapRef = ref(null);
+function applyLightKlineTheme() {
+  // 显式配置 klinecharts 纯净亮色主题
+  const el = klineWrapRef.value?.querySelector("[_klinecharts_id], canvas")?.parentElement;
+  const chart = el?.__klinecharts__ || window.__klineChartInstance;
+  if (chart && typeof chart.setStyles === "function") {
+    chart.setStyles({
+      grid: {
+        horizontal: { color: "#F1F5F9" },
+        vertical: { color: "#F1F5F9" },
+      },
+      candle: {
+        bar: {
+          upColor: "#DC2626",
+          downColor: "#059669",
+          upBorderColor: "#DC2626",
+          downBorderColor: "#059669",
+          upWickColor: "#DC2626",
+          downWickColor: "#059669",
+        },
+      },
+      xAxis: { tickText: { color: "#64748B" } },
+      yAxis: { tickText: { color: "#64748B" } },
+    });
+  }
+}
+
+const curTab = ref("overview");
 const entries = ref([]);
 const entriesLoading = ref(false);
 const filter = ref("all");
-
 const chip = ref({});
 const chipLoading = ref(false);
-
 const marketNews = ref([]);
-
-// 多选批量
 const selected = ref([]);
 const batchResult = ref("");
 const batchStreaming = ref(false);
 const batchCount = ref(0);
+const counts = ref({});
 
+const tabList = computed(() => [
+  { key: "overview", label: "概览" },
+  { key: "notice", label: "公告", n: counts.value.notice },
+  { key: "news", label: "新闻", n: counts.value.news },
+  { key: "report", label: "研报", n: counts.value.report },
+  { key: "qa", label: "互动", n: counts.value.qa },
+  { key: "chip", label: "筹码" },
+]);
+
+const filters = [
+  { key: "all", label: "全部" },
+  { key: "risk", label: "风险" },
+  { key: "positive", label: "利好" },
+];
+const statusFilters = [
+  { key: "", label: "不限状态" },
+  { key: "pending", label: "待核查" },
+  { key: "saved", label: "稍后" },
+  { key: "processed", label: "已处理" },
+];
+const statusFilter = ref("");
+
+const STATUS_LABEL = {
+  unread: "未读", reading: "研究中", pending: "待核查",
+  processed: "已处理", ignored: "已忽略", saved: "稍后研究",
+};
+const STATUS_ICON = {
+  unread: "○", reading: "◐", pending: "⚑",
+  processed: "✓", ignored: "✕", saved: "★",
+};
+const CYCLE = ["unread", "pending", "saved", "processed", "ignored"];
+
+const marketLabel = computed(() => {
+  const c = props.code || "";
+  return c.startsWith("6") ? "沪市" : (c.startsWith("4") || c.startsWith("8")) ? "北交所" : "深市";
+});
+
+function statusLabel(s) { return STATUS_LABEL[s || "unread"] || "未读"; }
+function statusIcon(s) { return STATUS_ICON[s || "unread"] || "○"; }
+
+async function cycleStatus(e) {
+  const i = CYCLE.indexOf(e.status || "unread");
+  const next = CYCLE[(i + 1) % CYCLE.length];
+  e.status = next;
+  e.is_read = next !== "unread" ? 1 : 0;
+  try { await api.setEntryState(e.id, { status: next, is_read: next !== "unread" }); } catch {}
+}
+
+function setStatusFilter(k) { statusFilter.value = k; loadEntries(); }
 function toggleSel(id) {
   const i = selected.value.indexOf(id);
   if (i >= 0) selected.value.splice(i, 1);
@@ -372,91 +404,20 @@ async function batchAsk() {
   }
 }
 
-const counts = ref({});
-
-const tabList = computed(() => [
-  { key: "overview", label: "概览" },
-  { key: "chart", label: "走势" },
-  { key: "notice", label: "公告", n: counts.value.notice },
-  { key: "news", label: "新闻", n: counts.value.news },
-  { key: "report", label: "研报", n: counts.value.report },
-  { key: "qa", label: "互动", n: counts.value.qa },
-  { key: "chip", label: "筹码" },
-  { key: "thesis", label: "逻辑" },
-]);
-
-const filters = [
-  { key: "all", label: "全部" },
-  { key: "risk", label: "风险" },
-  { key: "positive", label: "利好" },
-];
-
-const statusFilters = [
-  { key: "", label: "不限状态" },
-  { key: "pending", label: "待核查" },
-  { key: "saved", label: "稍后" },
-  { key: "processed", label: "已处理" },
-];
-const statusFilter = ref("");
-
-const STATUS_LABEL = {
-  unread: "未读", reading: "研究中", pending: "待核查",
-  processed: "已处理", ignored: "已忽略", saved: "稍后研究",
-};
-const STATUS_ICON = {
-  unread: "○", reading: "◐", pending: "⚑",
-  processed: "✓", ignored: "✕", saved: "★",
-};
-const CYCLE = ["unread", "pending", "saved", "processed", "ignored"];
-
-const marketLabel = computed(() => {
-  const c = props.code || "";
-  return c.startsWith("6") ? "沪市" : c.startsWith(("4" || "8")) ? "北交所" : "深市";
-});
-
-function srcLabel(k) {
-  return { quote: "行情", notice: "公告", news: "新闻", kline: "K线" }[k] || k;
-}
-function statusLabel(s) { return STATUS_LABEL[s || "unread"] || "未读"; }
-function statusIcon(s) { return STATUS_ICON[s || "unread"] || "○"; }
-
-async function cycleStatus(e) {
-  const i = CYCLE.indexOf(e.status || "unread");
-  const next = CYCLE[(i + 1) % CYCLE.length];
-  e.status = next;
-  e.is_read = next !== "unread" ? 1 : 0;
-  try {
-    await api.setEntryState(e.id, { status: next, is_read: next !== "unread" });
-  } catch {
-    /* 失败静默，UI 已乐观更新 */
-  }
-}
-
-function setStatusFilter(k) {
-  statusFilter.value = k;
-  loadEntries();
-}
-
-const emptyText = computed(() => {
-  const m = {
-    notice: "近期无公告",
-    news: "近期无个股新闻\n小盘股新闻少是常态，看公告和互动更有效",
-    qa: "暂无投资者问答",
-    report: "暂无机构研报",
-  };
-  return m[curTab.value] || "暂无数据";
-});
+const emptyText = computed(() => ({
+  notice: "近期无公告",
+  news: "近期无个股新闻",
+  qa: "暂无投资者问答",
+  report: "暂无机构研报",
+}[curTab.value] || "暂无数据"));
 
 async function load() {
   loading.value = true;
-  try {
-    info.value = await api.stock(props.code);
-  } catch (e) {
-    info.value = { name: props.code, quote: null };
-  } finally {
-    loading.value = false;
-  }
+  try { info.value = await api.stock(props.code); }
+  catch { info.value = { name: props.code, quote: null }; }
+  finally { loading.value = false; }
   loadCounts();
+  nextTick(applyLightKlineTheme);
 }
 
 async function loadCounts() {
@@ -465,9 +426,7 @@ async function loadCounts() {
     try {
       const r = await api.entries(props.code, t, t === "report" ? 3650 : 30);
       out[t] = r.length;
-    } catch {
-      out[t] = 0;
-    }
+    } catch { out[t] = 0; }
   }
   counts.value = out;
 }
@@ -477,19 +436,15 @@ async function switchTab(k) {
   if (["notice", "news", "qa", "report"].includes(k)) await loadEntries();
   if (k === "news" && !marketNews.value.length) await loadMarket();
   if (k === "chip" && !chip.value.holders) await loadChip();
-  if (k === "thesis" && !thesisHistory.value.length) await loadThesisHistory();
 }
 
 const thesisHistory = ref([]);
 const thesisVer = ref(1);
-
 async function loadThesisHistory() {
   try {
     thesisHistory.value = await api.thesisHistory(props.code);
     thesisVer.value = thesisHistory.value.length + 1;
-  } catch {
-    thesisHistory.value = [];
-  }
+  } catch { thesisHistory.value = []; }
 }
 
 function fmtTs(ts) {
@@ -509,15 +464,11 @@ async function editThesis() {
     thesisVer.value = r.thesis_version || thesisVer.value + 1;
     await load();
     await loadThesisHistory();
-  } catch (e) {
-    alert("保存失败: " + e.message);
-  }
+  } catch (e) { alert("保存失败: " + e.message); }
 }
 
-// M7: 个股月度复盘
 const reviewing = ref(false);
 const reviewText = ref("");
-
 async function genReview() {
   reviewing.value = true;
   reviewText.value = "";
@@ -530,18 +481,9 @@ async function genReview() {
 }
 
 async function loadMarket() {
-  try {
-    const r = await api.market();
-    marketNews.value = r.slice(0, 30);
-  } catch {
-    marketNews.value = [];
-  }
+  try { marketNews.value = (await api.market()).slice(0, 30); }
+  catch { marketNews.value = []; }
 }
-
-function openUrl(u) {
-  if (u) window.open(u, "_blank", "noopener");
-}
-
 async function loadEntries() {
   entriesLoading.value = true;
   try {
@@ -552,62 +494,140 @@ async function loadEntries() {
     let rows = await api.entries(props.code, t, days, lv);
     if (st) rows = rows.filter((x) => (x.status || "unread") === st);
     entries.value = rows;
-  } catch {
-    entries.value = [];
-  } finally {
-    entriesLoading.value = false;
-  }
+  } catch { entries.value = []; }
+  finally { entriesLoading.value = false; }
 }
-
-function setFilter(f) {
-  filter.value = f;
-  loadEntries();
-}
-
+function setFilter(f) { filter.value = f; loadEntries(); }
 async function loadChip() {
   chipLoading.value = true;
-  try {
-    chip.value = await api.extras(props.code);
-  } catch {
-    chip.value = {};
-  } finally {
-    chipLoading.value = false;
-  }
+  try { chip.value = await api.extras(props.code); }
+  catch { chip.value = {}; }
+  finally { chipLoading.value = false; }
 }
-
 async function sync() {
   syncing.value = true;
   try {
     await api.syncStock(props.code);
     await load();
     if (["notice", "news", "qa", "report"].includes(curTab.value)) await loadEntries();
-  } catch (e) {
-    alert("抓取失败: " + e.message);
-  } finally {
-    syncing.value = false;
-  }
+  } catch (e) { alert("抓取失败: " + e.message); }
+  finally { syncing.value = false; }
 }
-
 async function addWatch() {
   try {
     await api.addWatch({ code: props.code, thesis: thesis.value || "" });
     await load();
     emit("add-watch");
-  } catch (e) {
-    alert("添加失败: " + e.message);
-  }
+  } catch (e) { alert("添加失败: " + e.message); }
 }
-
 async function removeWatch() {
   if (!confirm("确定取消关注？")) return;
   try {
     await api.delWatch(props.code);
     await load();
     emit("add-watch");
-  } catch (e) {
-    alert("失败: " + e.message);
-  }
+  } catch (e) { alert("失败: " + e.message); }
 }
 
 onMounted(load);
 </script>
+
+<style scoped>
+.hero-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 16px;
+}
+.hero-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.hero-name {
+  font-size: 20px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+.hero-sub {
+  font-size: 12px;
+  color: var(--text-secondary);
+  margin-top: 4px;
+}
+.hero-quote {
+  text-align: right;
+  flex-shrink: 0;
+}
+.hero-price {
+  font-size: 30px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: 1.1;
+}
+.hero-pct-pill {
+  display: inline-block;
+  margin-top: 4px;
+  padding: 2px 10px;
+  border-radius: var(--r-full);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+.hero-pct-pill.up { background: var(--up-bg); color: var(--up); }
+.hero-pct-pill.down { background: var(--down-bg); color: var(--down); }
+
+.hero-metrics {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 16px;
+}
+@media (min-width: 720px) {
+  .hero-metrics { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+}
+.hero-verdict {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border-color);
+}
+
+/* 分段胶囊控制器 */
+.seg-control {
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-color);
+  border-radius: var(--r-full);
+  padding: 4px;
+  margin-bottom: 14px;
+  box-shadow: var(--shadow-card);
+}
+.seg-slider {
+  position: absolute;
+  top: 4px;
+  left: 4px;
+  bottom: 4px;
+  width: calc((100% - 8px) / 3);
+  border-radius: var(--r-full);
+  background: var(--accent);
+  transition: transform 0.28s var(--ease-out);
+}
+.seg-btn {
+  position: relative;
+  z-index: 1;
+  padding: 8px 10px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  border-radius: var(--r-full);
+  transition: color 0.2s;
+}
+.seg-btn.active { color: #FFFFFF; }
+
+.kline-light-wrap {
+  background: #FFFFFF;
+  border-radius: 10px;
+  overflow: hidden;
+}
+</style>

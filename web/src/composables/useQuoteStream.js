@@ -6,6 +6,7 @@
  */
 import { ref, onMounted, onUnmounted } from "vue";
 import { API_BASE } from "../env.js";
+import { readSSE } from "../sse.js";
 
 export function useQuoteStream(onQuote) {
   const status = ref("idle");      // idle / connecting / open / retrying / offline / closed
@@ -36,40 +37,25 @@ export function useQuoteStream(onQuote) {
       status.value = "open";
       retry = 0;
 
-      const reader = res.body.getReader();
-      const decoder = new TextDecoder("utf-8");
-      let buf = "";
-
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        buf += decoder.decode(value, { stream: true });
-
-        let idx;
-        while ((idx = buf.indexOf("\n\n")) >= 0) {
-          const block = buf.slice(0, idx);
-          buf = buf.slice(idx + 2);
-          for (const line of block.split("\n")) {
-            const s = line.trim();
-            if (!s.startsWith("data:")) continue;
-            let m;
-            try {
-              m = JSON.parse(s.slice(5).trim());
-            } catch {
-              continue;
-            }
-            if (m.type === "quote") {
-              lastAt.value = m.ts || 0;
-              onQuote?.(m);
-            } else if (m.type === "heartbeat") {
-              lastAt.value = m.ts || Math.floor(Date.now() / 1000);
-            }
+      await readSSE(res, {
+        onEvent: (m) => {
+          if (m.type === "quote") {
+            lastAt.value = m.ts || 0;
+            onQuote?.(m);
+          } else if (m.type === "heartbeat") {
+            lastAt.value = m.ts || Math.floor(Date.now() / 1000);
           }
-        }
+        },
+        onError: (err) => {
+          if (err?.kind === "network") throw new Error(err.msg || "网络中断");
+        },
+      }, ctrl.signal);
+
+      if (ctrl && !ctrl.signal.aborted) {
+        // 服务端正常结束（极少见）：按断线处理
+        close();
+        scheduleRetry();
       }
-      // 服务端正常结束（极少见）：按断线处理
-      close();
-      scheduleRetry();
     } catch (e) {
       if (e?.name === "AbortError") return;
       close();

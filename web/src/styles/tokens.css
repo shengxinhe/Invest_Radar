@@ -1,49 +1,67 @@
 /* ============================================================
    投资雷达 2.0 · Design Tokens（唯一变量源）
-   所有颜色/间距/圆角/字号只在此定义，其他文件禁止重复定义。
+   现代商业级亮色投研驾驶舱（Quant-Editorial Cockpit）
    A 股语义：涨=红，跌=绿（在此单点定义）
    ============================================================ */
 
 :root {
-  /* ---------- 背景层 ---------- */
-  --bg: #08090F;
-  --bg-glow: radial-gradient(1200px 600px at 50% -10%, #1a1b3a55, transparent 60%);
-  --surface-1: rgba(255, 255, 255, 0.035);   /* 卡片 */
-  --surface-2: rgba(255, 255, 255, 0.06);    /* 次级/输入 */
-  --surface-3: rgba(255, 255, 255, 0.09);    /* 悬浮/激活 */
-  --border-1: rgba(255, 255, 255, 0.07);
-  --border-2: rgba(255, 255, 255, 0.12);
+  /* ---------- 现代亮色设计系统 ---------- */
+  --bg-canvas: #F3F5F8;
+  --bg-glow: radial-gradient(ellipse 80% 45% at 50% -8%, rgba(37, 99, 235, 0.065), transparent);
+  --bg-surface: #FFFFFF;
+  --bg-subtle: #F8FAFC;
+  --border-color: rgba(15, 23, 42, 0.07);
+  --border-hover: rgba(15, 23, 42, 0.14);
+  --text-primary: #0F172A;
+  --text-secondary: #64748B;
+  --text-3: #94A3B8;
 
-  /* ---------- 玻璃层（仅顶栏与底部导航使用） ---------- */
-  --glass-bg: rgba(255, 255, 255, 0.06);
-  --glass-border: rgba(255, 255, 255, 0.12);
-  --glass-hi: inset 0 1px 0 rgba(255, 255, 255, 0.22);
+  /* 品牌高亮 & A股语义色 */
+  --accent: #2563EB;
+  --accent-dim: rgba(37, 99, 235, 0.08);
+  --accent-border: rgba(37, 99, 235, 0.22);
+  --up: #DC2626;
+  --up-bg: #FEF2F2;
+  --down: #059669;
+  --down-bg: #ECFDF5;
+  --flat: #64748B;
+
+  /* 阴影与缓动 */
+  --shadow-card: 0 1px 3px rgba(15, 23, 42, 0.04), 0 1px 2px rgba(15, 23, 42, 0.02);
+  --shadow-hover: 0 10px 25px -5px rgba(15, 23, 42, 0.07), 0 4px 10px -2px rgba(15, 23, 42, 0.03);
+  --shadow-drawer: 0 20px 50px -12px rgba(15, 23, 42, 0.18), 0 8px 20px -8px rgba(15, 23, 42, 0.08);
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+
+  /* ---------- 兼容旧变量映射（确保未改动组件自动适配亮色） ---------- */
+  --bg: var(--bg-canvas);
+  --surface-1: var(--bg-surface);
+  --surface-2: var(--bg-subtle);
+  --surface-3: #E2E8F0;
+  --border-1: var(--border-color);
+  --border-2: rgba(15, 23, 42, 0.12);
+
+  /* ---------- 玻璃层 ---------- */
+  --glass-bg: rgba(255, 255, 255, 0.82);
+  --glass-border: rgba(15, 23, 42, 0.07);
+  --glass-hi: rgba(255, 255, 255, 0.9);
 
   /* ---------- 文字 ---------- */
-  --text: #E8EAF0;
-  --text-2: #8A8FA3;
-  --text-3: #5B6373;
+  --text: var(--text-primary);
+  --text-2: var(--text-secondary);
 
-  /* ---------- 品牌与语义色 ---------- */
-  --accent: #5EEAD4;
-  --accent-dim: rgba(94, 234, 212, 0.12);
-  --accent-border: rgba(94, 234, 212, 0.35);
-
-  /* A股：涨红跌绿 */
-  --up: #FF5C7A;
-  --down: #3DDC97;
-  --flat: #8A8FA3;
-  --up-grad: linear-gradient(180deg, #FF7A96, #E84368);
-  --down-grad: linear-gradient(180deg, #5AEBA4, #2FBF7F);
+  /* A股渐变 */
+  --up-grad: linear-gradient(180deg, #EF4444, #DC2626);
+  --down-grad: linear-gradient(180deg, #10B981, #059669);
 
   /* 状态色 */
-  --risk: #FF5C7A;      /* 风险提示（与涨色同，A股语境） */
-  --good: #3DDC97;
-  --warn: #F5C542;
+  --risk: #DC2626;
+  --good: #059669;
+  --warn: #D97706;
 
   /* ---------- 圆角 ---------- */
   --r-sm: 8px;
   --r-md: 12px;
+  --r-card: 14px;
   --r-lg: 16px;
   --r-xl: 20px;
   --r-full: 999px;
@@ -57,21 +75,21 @@
   --sp-6: 24px;
 
   /* ---------- 字号 ---------- */
-  --fs-xs: 10.5px;
+  --fs-xs: 11px;
   --fs-sm: 12px;
   --fs-base: 13.5px;
   --fs-md: 15px;
   --fs-lg: 17px;
   --fs-xl: 22px;
 
-  /* ---------- 触摸尺寸 ---------- */
+  /* ---------- 尺寸与安全区 ---------- */
   --tap: 44px;
-
-  /* ---------- 安全区 ---------- */
+  --rail-w: 68px;
+  --topbar-h: 56px;
   --safe-top: env(safe-area-inset-top, 0px);
   --safe-bottom: env(safe-area-inset-bottom, 0px);
 
-  /* ---------- 兼容别名（旧组件仍在用，逐步迁移） ---------- */
+  /* ---------- 兼容别名 ---------- */
   --radius: var(--r-xl);
   --dim: var(--text-2);
   --panel: var(--surface-1);

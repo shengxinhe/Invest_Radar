@@ -67,3 +67,5 @@ scripts/_*.py
 # ============ 落地页（独立的部署仓库，见 shengxinhe/shengxinhe.github.io）============
 landing/
 
+
+.dsh-archive/

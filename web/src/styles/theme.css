@@ -1,14 +1,14 @@
 /* ============================================================
-   投资雷达 2.0 · Theme（基础元素与布局）
-   只做基础重置与全局布局，不定义任何颜色变量（见 tokens.css）
+   投资雷达 2.0 · Theme（基础元素、亮色画布与 6 套核心微动效）
    ============================================================ */
 
 *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
 html, body { height: 100%; }
 body {
-  background: var(--bg) var(--bg-glow) no-repeat;
-  color: var(--text);
-  font-family: -apple-system, BlinkMacSystemFont, "SF Pro", system-ui,
+  background: var(--bg-glow), var(--bg-canvas);
+  background-attachment: fixed;
+  color: var(--text-primary);
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", system-ui,
                "Microsoft YaHei", sans-serif;
   font-size: var(--fs-base);
   line-height: 1.5;
@@ -27,12 +27,6 @@ input, textarea, select { font: inherit; color: inherit; }
 .up { color: var(--up); }
 .down { color: var(--down); }
 .flat { color: var(--flat); }
-
-/* ---------- 主内容区（含底部导航留白） ---------- */
-.main {
-  padding: var(--sp-3) var(--sp-4);
-  padding-bottom: calc(100px + var(--safe-bottom)) !important;
-}
 
 /* ---------- 通用状态 ---------- */
 .loading {
@@ -56,6 +50,92 @@ input, textarea, select { font: inherit; color: inherit; }
 .ai-note {
   color: var(--text-3); font-size: 11px;
   margin-top: var(--sp-3); text-align: center; line-height: 1.6;
+}
+
+/* ============================================================
+   6 套核心 CSS 微动效
+   ============================================================ */
+
+/* 1. 列表与 Bento 卡片交错上浮淡入 */
+@keyframes cardReveal {
+  from {
+    opacity: 0;
+    transform: translateY(12px) scale(0.99);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+.card-reveal {
+  animation: cardReveal 0.42s var(--ease-out) both;
+  animation-delay: calc(var(--stagger-index, 0) * 45ms);
+}
+
+/* 2. 实时价格变动高光闪烁 */
+@keyframes flashUp {
+  0% { background-color: rgba(220, 38, 38, 0.16); }
+  100% { background-color: transparent; }
+}
+@keyframes flashDown {
+  0% { background-color: rgba(5, 150, 105, 0.16); }
+  100% { background-color: transparent; }
+}
+.flash-up { animation: flashUp 0.85s var(--ease-out); }
+.flash-down { animation: flashDown 0.85s var(--ease-out); }
+
+/* 3. 雷达信号点同心圆脉冲扩散 */
+@keyframes radarPing {
+  0% {
+    transform: scale(0.8);
+    opacity: 0.75;
+  }
+  75%, 100% {
+    transform: scale(2.2);
+    opacity: 0;
+  }
+}
+.radar-ping {
+  position: relative;
+}
+.radar-ping::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: currentColor;
+  animation: radarPing 1.8s cubic-bezier(0, 0, 0.2, 1) infinite;
+}
+
+/* 4. 顶部行情跑马灯无限平滑滚动（悬停暂停） */
+@keyframes tickerScroll {
+  0% { transform: translateX(0); }
+  100% { transform: translateX(-50%); }
+}
+.ticker-track {
+  display: flex;
+  width: max-content;
+  animation: tickerScroll 34s linear infinite;
+}
+.ticker-marquee:hover .ticker-track {
+  animation-play-state: paused;
+}
+
+/* 5. 骨架屏斜向流光扫过 */
+@keyframes shimmer {
+  0% { background-position: -200% 0; }
+  100% { background-position: 200% 0; }
+}
+.shimmer-box {
+  background: linear-gradient(
+    110deg,
+    #F1F5F9 25%,
+    #FFFFFF 45%,
+    #F1F5F9 65%
+  );
+  background-size: 200% 100%;
+  animation: shimmer 1.5s ease-in-out infinite;
+  border-radius: var(--r-md);
 }
 
 /* ---------- 尊重减少动效偏好 ---------- */
