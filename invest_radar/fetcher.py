@@ -1,44 +1,167 @@
 # -*- coding: utf-8 -*-
-"""
-数据抓取层 V2 —— 按 a-stock-data skill 的源优先级重构：
-  腾讯(行情/估值，不封IP) > 巨潮(公告) > 东财(限流，只用独有数据)
-
-所有东财请求走 em_get()，串行 + 1s 间隔 + 复用会话。
-任何单源失败都不影响整体。
-"""
+"""数据抓取层：腾讯行情 / 巨潮公告互动易 / 东财新闻研报。单源失败不影响整体。"""
 import os
-import random
+import re
+import json
 import time
+import random
+import datetime
+import threading
 import urllib.request
 import warnings
-from datetime import datetime, timedelta
+from concurrent.futures import ThreadPoolExecutor, as_completed
 
-import pandas as pd
 import requests
+
+try:
+    import pandas as pd
+except Exception:
+    pd = None
+
+try:
+    from bs4 import BeautifulSoup
+except Exception:
+    BeautifulSoup = None
 
 warnings.filterwarnings("ignore")
 
-from . import config
+try:
+    from . import config
+except Exception:
+    config = None
 
-UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36"
 
-# ---------------- 代理绕过 ----------------
-# 国内数据源（巨潮/东财/腾讯）走本地翻墙代理会 SSL 断连或超时。
-# 策略：显式禁用环境代理，全部直连。如确实需要代理，设 config.USE_PROXY=True。
-_BYPASS_PROXY = not getattr(config, "USE_PROXY", False)
+UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+      "(KHTML, like Gecko) Chrome/120.0 Safari/537.36")
+
+_HEADERS = {"User-Agent": UA, "Accept": "*/*",
+            "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8"}
+_EM_HEADERS = dict(_HEADERS)
+_EM_HEADERS["Referer"] = "https://data.eastmoney.com/"
+_QQ_HEADERS = dict(_HEADERS)
+_QQ_HEADERS["Referer"] = "https://gu.qq.com/"
+_CNINFO_HEADERS = dict(_HEADERS)
+_CNINFO_HEADERS["Referer"] = "http://www.cninfo.com.cn/"
+
+_LOG_LOCK = threading.Lock()
+
+
+def _log(msg):
+    debug = False
+    try:
+        debug = bool(getattr(config, "DEBUG", False))
+    except Exception:
+        debug = False
+    if not debug:
+        return
+    ts = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    with _LOG_LOCK:
+        print(f"[{ts}] {msg}")
+
+
+def _now_str():
+    return datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _norm_time(val):
+    """统一时间格式为 'YYYY-MM-DD HH:MM:SS'。"""
+    if val is None:
+        return ""
+    if isinstance(val, (int, float)):
+        try:
+            v = float(val)
+            if v > 1e12:
+                v = v / 1000.0
+            if v > 1e9:
+                return datetime.datetime.fromtimestamp(v).strftime("%Y-%m-%d %H:%M:%S")
+        except Exception:
+            return ""
+    s = str(val).strip()
+    if not s:
+        return ""
+    s = s.replace("/", "-").replace("T", " ")
+    s = re.sub(r"\s+", " ", s)
+    if re.fullmatch(r"\d{10}|\d{13}", s):
+        try:
+            v = float(s)
+            if v > 1e12:
+                v = v / 1000.0
+            return datetime.datetime.fromtimestamp(v).strftime("%Y-%m-%d %H:%M:%S")
+        except Exception:
+            return ""
+    patterns = ["%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%d",
+                "%Y-%m-%d %H:%M:%S.%f", "%Y年%m月%d日 %H:%M:%S",
+                "%Y年%m月%d日 %H:%M", "%Y年%m月%d日",
+                "%m-%d %H:%M:%S", "%m-%d %H:%M", "%H:%M:%S", "%H:%M"]
+    for p in patterns:
+        try:
+            dt = datetime.datetime.strptime(s, p)
+            if p.startswith("%m") or p.startswith("%H"):
+                now = datetime.datetime.now()
+                dt = dt.replace(year=now.year)
+                if p.startswith("%H"):
+                    dt = dt.replace(month=now.month, day=now.day)
+            return dt.strftime("%Y-%m-%d %H:%M:%S")
+        except Exception:
+            continue
+    m = re.search(r"(\d{4})-(\d{1,2})-(\d{1,2})[ ]?(\d{1,2})?:?(\d{1,2})?:?(\d{1,2})?", s)
+    if m:
+        try:
+            y, mo, d = int(m.group(1)), int(m.group(2)), int(m.group(3))
+            h = int(m.group(4)) if m.group(4) else 0
+            mi = int(m.group(5)) if m.group(5) else 0
+            se = int(m.group(6)) if m.group(6) else 0
+            return datetime.datetime(y, mo, d, h, mi, se).strftime("%Y-%m-%d %H:%M:%S")
+        except Exception:
+            pass
+    return s
+
+
+def _strip_html(text):
+    if not text:
+        return ""
+    s = str(text)
+    if BeautifulSoup is not None:
+        try:
+            s = BeautifulSoup(s, "html.parser").get_text(" ")
+        except Exception:
+            s = re.sub(r"<[^>]+>", " ", s)
+    else:
+        s = re.sub(r"<[^>]+>", " ", s)
+    return re.sub(r"\s+", " ", s).strip()
+
+
+def _market_prefix(code):
+    code = str(code).strip()
+    if code.startswith(("6", "9")):
+        return "SH"
+    if code.startswith("8"):
+        return "BJ"
+    return "SZ"
+
+
+def _market_prefix_lower(code):
+    return _market_prefix(code).lower()
+
+
+# 国内数据源走本地代理会 SSL 断连，默认直连；config.USE_PROXY=True 可开启
+_BYPASS_PROXY = True
+try:
+    _BYPASS_PROXY = not getattr(config, "USE_PROXY", False)
+except Exception:
+    _BYPASS_PROXY = True
 
 
 def _mk_session():
     s = requests.Session()
-    s.headers.update({"User-Agent": UA})
+    s.headers.update(_HEADERS)
     if _BYPASS_PROXY:
-        s.trust_env = False          # 忽略 HTTP_PROXY / HTTPS_PROXY
+        s.trust_env = False
         s.proxies = {"http": None, "https": None}
     return s
 
 
 def _strip_proxy_env():
-    """akshare 内部用 httpx/requests 会读环境变量，全局清掉"""
     if not _BYPASS_PROXY:
         return
     for k in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy",
@@ -48,41 +171,84 @@ def _strip_proxy_env():
 
 _strip_proxy_env()
 
-# ---------------- 东财限流 ----------------
+_EM_LOCK = threading.Lock()
+_EM_LAST = [0.0]
+_EM_MIN_INTERVAL = 1.2
+
 EM_SESSION = _mk_session()
-EM_MIN_INTERVAL = 1.2
-_em_last = [0.0]
-
-
-def em_get(url, params=None, headers=None, timeout=15, **kw):
-    wait = EM_MIN_INTERVAL - (time.time() - _em_last[0])
-    if wait > 0:
-        time.sleep(wait + random.uniform(0.1, 0.4))
-    try:
-        return EM_SESSION.get(url, params=params, headers=headers, timeout=timeout, **kw)
-    finally:
-        _em_last[0] = time.time()
-
-
-DATACENTER_URL = "https://datacenter-web.eastmoney.com/api/data/v1/get"
-
-
-# 直连会话（忽略系统代理），非东财接口用它
 _PLAIN = _mk_session()
 
 
-def sess_get(url, **kw):
-    kw.setdefault("timeout", 15)
-    if _BYPASS_PROXY:
-        kw["proxies"] = {"http": None, "https": None}
-    return _PLAIN.get(url, **kw)
+def em_get(url, params=None, headers=None, timeout=15, retries=2, **kw):
+    """东财串行限流请求。"""
+    h = dict(_EM_HEADERS)
+    if headers:
+        h.update(headers)
+    last_err = None
+    for attempt in range(retries + 1):
+        with _EM_LOCK:
+            wait = _EM_MIN_INTERVAL - (time.time() - _EM_LAST[0])
+            if wait > 0:
+                time.sleep(wait + random.uniform(0.1, 0.4))
+            _EM_LAST[0] = time.time()
+        try:
+            r = EM_SESSION.get(url, params=params, headers=h, timeout=timeout, **kw)
+            r.raise_for_status()
+            return r
+        except Exception as e:
+            last_err = e
+            _log(f"em_get 失败({attempt + 1}/{retries + 1}) {url}: {e}")
+            time.sleep(0.5 + random.random() * 0.5)
+    if last_err:
+        raise last_err
+    raise RuntimeError("em_get 未知错误")
 
 
-def sess_post(url, **kw):
-    kw.setdefault("timeout", 15)
+def sess_get(url, params=None, headers=None, timeout=15, retries=1, **kw):
+    """通用直连 GET（忽略系统代理）。"""
+    h = dict(_HEADERS)
+    if headers:
+        h.update(headers)
     if _BYPASS_PROXY:
-        kw["proxies"] = {"http": None, "https": None}
-    return _PLAIN.post(url, **kw)
+        kw.setdefault("proxies", {"http": None, "https": None})
+    last_err = None
+    for attempt in range(retries + 1):
+        try:
+            r = _PLAIN.get(url, params=params, headers=h, timeout=timeout, **kw)
+            r.raise_for_status()
+            return r
+        except Exception as e:
+            last_err = e
+            _log(f"sess_get 失败({attempt + 1}/{retries + 1}) {url}: {e}")
+            time.sleep(0.4 + random.random() * 0.4)
+    if last_err:
+        raise last_err
+    raise RuntimeError("sess_get 未知错误")
+
+
+def sess_post(url, data=None, params=None, headers=None, timeout=15, retries=1, **kw):
+    """通用直连 POST（忽略系统代理）。"""
+    h = dict(_HEADERS)
+    if headers:
+        h.update(headers)
+    if _BYPASS_PROXY:
+        kw.setdefault("proxies", {"http": None, "https": None})
+    last_err = None
+    for attempt in range(retries + 1):
+        try:
+            r = _PLAIN.post(url, data=data, params=params, headers=h, timeout=timeout, **kw)
+            r.raise_for_status()
+            return r
+        except Exception as e:
+            last_err = e
+            _log(f"sess_post 失败({attempt + 1}/{retries + 1}) {url}: {e}")
+            time.sleep(0.4 + random.random() * 0.4)
+    if last_err:
+        raise last_err
+    raise RuntimeError("sess_post 未知错误")
+
+
+DATACENTER_URL = "https://datacenter-web.eastmoney.com/api/data/v1/get"
 
 
 def em_datacenter(report_name, columns="ALL", filter_str="", page_size=50,
@@ -98,279 +264,259 @@ def em_datacenter(report_name, columns="ALL", filter_str="", page_size=50,
         d = r.json()
         if d.get("result") and d["result"].get("data"):
             return d["result"]["data"]
-    except Exception:
-        pass
+    except Exception as e:
+        _log(f"em_datacenter 失败 {report_name}: {e}")
     return []
 
 
-def _log(m):
-    """静默模式：M0 起不再打印，需要调试时设 config.DEBUG=True"""
-    if getattr(config, "DEBUG", False):
-        print(f"    {m}")
+# ---------------- 市场快讯（东财 345 + 347） ----------------
 
-
-# ---------------- 腾讯行情 ----------------
-
-def _cu_from_sina_kline():
-    """源1：新浪期货日K（沪铜主连）。返回 [(date, close), ...] 或 None"""
-    import json as _json
-    import re as _re
-    try:
-        r = sess_get(
-            "https://stock2.finance.sina.com.cn/futures/api/jsonp.php/"
-            "var%20_CU0=/InnerFuturesNewService.getDailyKLine?symbol=CU0",
-            headers={"Referer": "https://finance.sina.com.cn"}, timeout=20)
-        m = _re.search(r"\((\[.*\])\)", r.text, _re.S)
-        if not m:
-            return None
-        data = _json.loads(m.group(1))
-        series = [(x["d"], float(x["c"])) for x in data if x.get("c")]
-        return series or None
-    except Exception:
-        return None
-
-
-def _cu_from_sina_realtime():
-    """源2：新浪 hq 实时（沪铜连续 nf_CU0）。只返回当日一个点，历史不足。"""
-    import datetime as _dt
-    try:
-        r = sess_get("https://hq.sinajs.cn/list=nf_CU0",
-                     headers={"Referer": "https://finance.sina.com.cn"}, timeout=12)
-        body = r.text if isinstance(r.text, str) else r.content.decode("gbk", "ignore")
-        if "=" not in body:
-            return None
-        inner = body.split("=", 1)[1].strip().strip(";").strip('"')
-        f = inner.split(",")
-        if len(f) < 11:
-            return None
-        cur = float(f[8])          # 最新价
-        prev = float(f[10])        # 昨结算
-        date = f[17] if len(f) > 17 and f[17] else _dt.date.today().isoformat()
-        if cur <= 0:
-            return None
-        out = []
-        if prev > 0:
-            out.append((f"{date}(昨结)", prev))
-        out.append((date, cur))
-        return out
-    except Exception:
-        return None
-
-
-def _cu_from_lme():
-    """源3（兜底）：腾讯伦铜 hf_CAD。不是沪铜，仅当内外盘都拿不到时标注替代。"""
-    try:
-        r = sess_get("https://qt.gtimg.cn/q=hf_CAD", timeout=12)
-        raw = r.text if isinstance(r.text, str) else r.content.decode("gbk", "ignore")
-        vals = raw.split('"')[1].split(",")
-        if len(vals) < 2:
-            return None
-        cur = float(vals[0])
-        pct = float(vals[1])
-        date = vals[12] if len(vals) > 12 else ""
-        return {"latest": cur, "chg_1d": pct, "date": date}
-    except Exception:
-        return None
-
-
-def get_copper_futures(days=60):
-    """
-    M7: 沪铜期货行情，用于中金岭南等有色股的主变量跟踪。
-    多源回退：新浪日K → 新浪实时 → 腾讯伦铜（标注为替代，不换算）
-
-    返回 {latest, chg_1d, chg_5d, chg_20d, ma20, ma60, high_1y, low_1y, series, source}
-    source: "sina_kline" | "sina_rt" | "lme_proxy"
-    """
-    series = _cu_from_sina_kline()
-    source = "sina_kline"
-    if not series:
-        series = _cu_from_sina_realtime()
-        source = "sina_rt"
-
-    if not series:
-        # 兜底：伦铜。明确标注，绝不换算成沪铜
-        lme = _cu_from_lme()
-        if not lme:
-            return None
-        return {
-            "symbol": "伦铜 LME（沪铜不可得，替代指标）",
-            "latest": lme["latest"],
-            "date": lme.get("date", ""),
-            "chg_1d": lme.get("chg_1d"),
-            "chg_5d": None,
-            "chg_20d": None,
-            "ma20": None,
-            "ma60": None,
-            "high_1y": None,
-            "low_1y": None,
-            "series": [],
-            "source": "lme_proxy",
-            "note": "沪铜（新浪/上期所/东财）全部不可得；此为伦铜原始值，未做内外盘换算",
-        }
-
-    closes = [c for _, c in series]
-    latest = closes[-1]
-
-    def _chg(n):
-        return (latest / closes[-1 - n] - 1) * 100 if len(closes) > n else None
-
-    def _ma(n):
-        return sum(closes[-n:]) / n if len(closes) >= n else None
-
-    # 历史不足（如仅实时源的 1-2 个点）时不编造长周期指标
-    enough = len(closes) >= 2
-
-    return {
-        "symbol": "沪铜主连",
-        "latest": latest,
-        "date": series[-1][0],
-        "chg_1d": _chg(1) if enough else None,
-        "chg_5d": _chg(5),
-        "chg_20d": _chg(20),
-        "ma20": _ma(20),
-        "ma60": _ma(60),
-        "high_1y": max(closes[-250:]) if len(closes) >= 250 else None,
-        "low_1y": min(closes[-250:]) if len(closes) >= 250 else None,
-        "series": series[-days:],
-        "source": source,
-        "note": "" if source == "sina_kline" else "历史序列不足，长周期指标未计算",
+def _fetch_em_news_column(column, page_size=50):
+    url = "https://np-listapi.eastmoney.com/comm/web/getNewsByColumns"
+    params = {
+        "client": "web", "biz": "web_news_col", "column": str(column),
+        "order": "1", "needInteractData": "0", "page_index": "1",
+        "page_size": str(page_size), "req_trace": str(int(time.time() * 1000)),
+        "fields": "code,showTime,title,mediaName,summary,image,url,uniqueUrl",
     }
+    r = em_get(url, params=params, headers={"Referer": "https://finance.eastmoney.com/"})
+    data = r.json()
+    items = []
+    if not isinstance(data, dict):
+        return items
+    payload = data.get("data") or {}
+    lst = payload.get("list") if isinstance(payload, dict) else None
+    if not lst:
+        return items
+    for it in lst:
+        if not isinstance(it, dict):
+            continue
+        title = _strip_html(it.get("title") or "")
+        if not title:
+            continue
+        code = it.get("code") or it.get("uniqueUrl") or title
+        summary = _strip_html(it.get("summary") or "")
+        t = _norm_time(it.get("showTime") or it.get("date") or "")
+        u = it.get("url") or it.get("uniqueUrl") or ""
+        if u and u.startswith("//"):
+            u = "https:" + u
+        items.append({
+            "title": title, "time": t, "summary": summary,
+            "source": it.get("mediaName") or "东财快讯",
+            "url": u, "code": str(code),
+        })
+    return items
 
 
-def get_quote(code):
-    """腾讯行情：价格 + PE/PB/市值/换手率/涨跌停/量比。不封 IP。"""
-    prefix = "sh" if code.startswith(("6", "9")) else ("bj" if code.startswith("8") else "sz")
-    url = f"https://qt.gtimg.cn/q={prefix}{code}"
+def getNewsByColumns(columns=("345", "347"), page_size=50):
+    """抓取多个栏目快讯，按 code 去重，时间倒序。"""
+    all_items = []
+    seen = set()
+    for col in columns:
+        try:
+            items = _fetch_em_news_column(col, page_size=page_size)
+        except Exception as e:
+            _log(f"getNewsByColumns 栏目 {col} 失败: {e}")
+            continue
+        for it in items:
+            key = it.get("code") or it.get("title")
+            if key in seen:
+                continue
+            seen.add(key)
+            all_items.append(it)
+    all_items.sort(key=lambda x: x.get("time") or "", reverse=True)
+    return all_items
+
+
+def get_market_news(size=30):
     try:
-        req = urllib.request.Request(url, headers={"User-Agent": UA})
-        raw = urllib.request.urlopen(req, timeout=10).read().decode("gbk")
-        vals = raw.split('"')[1].split("~")
-        if len(vals) < 53:
-            return None
-
-        def f(i):
-            try:
-                return float(vals[i]) if vals[i] else 0.0
-            except (ValueError, IndexError):
-                return 0.0
-
-        return {
-            "code": code,
-            "name": vals[1],
-            "price": f(3),
-            "prev_close": f(4),
-            "open": f(5),
-            "change_amt": f(31),
-            "pct": f(32),
-            "high": f(33),
-            "low": f(34),
-            "amount_wan": f(37),
-            "turnover_pct": f(38),
-            "pe_ttm": f(39),
-            "amplitude_pct": f(43),
-            "mcap_yi": f(44),
-            "float_mcap_yi": f(45),
-            "pb": f(46),
-            "limit_up": f(47),
-            "limit_down": f(48),
-            "vol_ratio": f(49),
-            "pe_static": f(52),
-            "source": "tencent",
-        }
+        return getNewsByColumns(columns=("345", "347"), page_size=size)[:size]
     except Exception as e:
-        _log(f"腾讯行情失败: {e}")
-        return None
+        _log(f"get_market_news 失败: {e}")
+        return []
 
 
-_KLINE_MEM = {}          # {code: (ts, DataFrame)}  进程内 LRU，避免重复网络往返
-_KLINE_MEM_TTL = 1800    # 30 分钟；日K一天只变一次，盘中无需高频刷新
-_KLINE_MEM_MAX = 64      # 最多缓存 64 只票
+# ---------------- 个股新闻（东财 F10 PageAjax） ----------------
+
+def _fetch_f10_news(code):
+    """东财 F10 个股资讯，解析 gszx（兼容 list / dict 包裹列表）。"""
+    prefix = _market_prefix(code)
+    url = "https://emweb.securities.eastmoney.com/PC_HSF10/NewsBulletin/PageAjax"
+    params = {"code": f"{prefix}{code}"}
+    r = em_get(url, params=params,
+               headers={"Referer": "https://emweb.securities.eastmoney.com/"})
+    data = r.json()
+    items = []
+    if not isinstance(data, dict):
+        return items
+    raw = data.get("gszx")
+    lst = []
+    if isinstance(raw, list):
+        lst = raw
+    elif isinstance(raw, dict):
+        inner = raw.get("data")
+        if isinstance(inner, list):
+            lst = inner
+        elif isinstance(inner, dict):
+            for k in ("list", "news", "items", "data"):
+                v = inner.get(k)
+                if isinstance(v, list):
+                    lst = v
+                    break
+        if not lst:
+            for k in ("list", "news", "items"):
+                v = raw.get(k)
+                if isinstance(v, list):
+                    lst = v
+                    break
+    for it in lst:
+        if not isinstance(it, dict):
+            continue
+        title = _strip_html(it.get("title") or "")
+        if not title:
+            continue
+        summary = _strip_html(it.get("summary") or it.get("content") or "")
+        t = _norm_time(it.get("showTime") or it.get("date") or it.get("time") or "")
+        u = it.get("url") or ""
+        if u and u.startswith("//"):
+            u = "https:" + u
+        if u and not str(u).startswith("http"):
+            art = it.get("artCode") or it.get("code") or ""
+            u = f"https://data.eastmoney.com/report/info/{art}.html" if art else ""
+        items.append({
+            "title": title, "time": t, "summary": summary,
+            "source": it.get("mediaName") or "东财F10", "url": u,
+        })
+    return items
 
 
-def now_ts():
-    return time.time()
+def _fetch_qq_news(code):
+    """腾讯个股新闻（兜底）。"""
+    prefix = _market_prefix_lower(code)
+    url = "https://proxy.finance.qq.com/ifzqgtimg/appstock/news/info/search"
+    params = {"page": "1", "symbol": f"{prefix}{code}"}
+    r = sess_get(url, params=params, headers=_QQ_HEADERS)
+    data = r.json()
+    items = []
+    if not isinstance(data, dict):
+        return items
+    payload = data.get("data") or {}
+    lst = None
+    if isinstance(payload, dict):
+        lst = payload.get("list") or payload.get("news") or payload.get("data")
+    elif isinstance(payload, list):
+        lst = payload
+    if not lst:
+        return items
+    for it in lst:
+        if not isinstance(it, dict):
+            continue
+        title = _strip_html(it.get("title") or it.get("shortTitle") or "")
+        if not title:
+            continue
+        summary = _strip_html(it.get("summary") or it.get("content") or it.get("digest") or "")
+        t = _norm_time(it.get("time") or it.get("pub_time") or it.get("publish_time") or it.get("date") or "")
+        u = it.get("url") or it.get("link") or ""
+        if u and u.startswith("//"):
+            u = "https:" + u
+        items.append({"title": title, "time": t, "summary": summary,
+                      "source": "腾讯财经", "url": u})
+    return items
 
 
-def get_kline(code, days=None):
-    """腾讯日K，用于算均线和一年位置。
-
-    优化：进程内缓存 + 优先复用 klinefetch 的 SQLite 缓存。
-    原先每次调用都发一次网络请求（~420ms），现在是 ~0ms。
-    日K在收盘后才更新，盘中缓存 30 分钟不会导致数据陈旧。
-    """
-    days = days or config.HIST_DAYS
-
-    hit = _KLINE_MEM.get(code)
-    if hit and (now_ts() - hit[0]) < _KLINE_MEM_TTL:
-        return hit[1]
-
-    # 二级缓存：复用 klinefetch 已有的 SQLite 缓存（带 need_refresh 判断）
+def _match_market_news(code, name, days, market=None):
+    """从全市场快讯中按关键词匹配个股相关新闻。"""
+    if market is None:
+        try:
+            market = getNewsByColumns()
+        except Exception as e:
+            _log(f"_match_market_news 获取市场快讯失败: {e}")
+            return []
+    keys = []
+    if code:
+        keys.append(str(code))
+    if name:
+        keys.append(str(name))
     try:
-        from . import klinefetch
-        bars = klinefetch.get_kline_bars(code, "day")["bars"]
-        if bars:
-            df = pd.DataFrame(bars)
-            df = df.rename(columns={"ts": "date"}).sort_values("date").reset_index(drop=True)
-            for col in ("open", "close", "high", "low", "volume"):
-                if col in df:
-                    df[col] = pd.to_numeric(df[col], errors="coerce")
-            df = df[["date", "open", "close", "high", "low", "volume"]].tail(days)
-            _KLINE_MEM[code] = (now_ts(), df)
-            if len(_KLINE_MEM) > _KLINE_MEM_MAX:
-                oldest = min(_KLINE_MEM, key=lambda k: _KLINE_MEM[k][0])
-                _KLINE_MEM.pop(oldest, None)
-            return df
-    except Exception as e:
-        _log(f"klinefetch 缓存不可用，回退直连: {e}")
+        from . import store
+        w = store.get_watch(code)
+        if w:
+            for a in (list(w.get("tags") or []) + [w.get("name") or ""]):
+                if a and len(str(a)) >= 2:
+                    keys.append(str(a))
+    except Exception:
+        pass
+    keys = [k for k in dict.fromkeys(keys) if k and len(k) >= 2]
+    if not keys:
+        return []
+    cutoff = None
+    if days:
+        try:
+            cutoff = (datetime.datetime.now() - datetime.timedelta(days=int(days))).strftime("%Y-%m-%d %H:%M:%S")
+        except Exception:
+            pass
+    out = []
+    for it in market:
+        text = (it.get("title") or "") + " " + (it.get("summary") or "")
+        if not any(k and k in text for k in keys):
+            continue
+        if cutoff and it.get("time") and it["time"] < cutoff:
+            continue
+        out.append({
+            "title": it.get("title") or "", "time": it.get("time") or "",
+            "summary": it.get("summary") or "",
+            "source": it.get("source") or "东财快讯", "url": it.get("url") or "",
+        })
+    return out
 
-    # 兜底：直连腾讯（原逻辑）
-    prefix = "sh" if code.startswith(("6", "9")) else ("bj" if code.startswith("8") else "sz")
-    start = (datetime.now() - timedelta(days=days * 2)).strftime("%Y-%m-%d")
-    end = (datetime.now() + timedelta(days=5)).strftime("%Y-%m-%d")
-    url = ("https://web.ifzq.gtimg.cn/appstock/app/fqkline/get"
-           f"?param={prefix}{code},day,{start},{end},640,qfq")
+
+def get_news(code, days=None, name=None):
+    """返回 (stock_news, market_news)。stock = F10 gszx + 快讯关键词命中，按标题去重。"""
+    code = str(code).strip()
     try:
-        r = sess_get(url, headers={"User-Agent": UA}, timeout=15)
-        d = r.json()
-        data = d["data"][f"{prefix}{code}"]
-        rows = data.get("qfqday") or data.get("day") or []
-        if not rows:
-            return None
-        df = pd.DataFrame([{
-            "date": x[0], "open": float(x[1]), "close": float(x[2]),
-            "high": float(x[3]), "low": float(x[4]), "volume": float(x[5]),
-        } for x in rows])
-        df["date"] = pd.to_datetime(df["date"])
-        df = df.sort_values("date").reset_index(drop=True).tail(days)
-        _KLINE_MEM[code] = (now_ts(), df)
-        return df
+        days = int(days) if days else int(getattr(config, "NEWS_DAYS", 7) or 7)
+    except Exception:
+        days = 7
+
+    market_news = []
+    try:
+        market_news = getNewsByColumns(columns=("345", "347"), page_size=50)
     except Exception as e:
-        _log(f"腾讯K线失败: {e}")
-        return None
+        _log(f"get_news 市场快讯抓取失败: {e}")
 
+    collected = []
+    try:
+        collected.extend(_fetch_f10_news(code))
+    except Exception as e:
+        _log(f"get_news F10 抓取失败 {code}: {e}")
+    try:
+        collected.extend(_match_market_news(code, name, days, market=market_news))
+    except Exception as e:
+        _log(f"get_news 市场快讯匹配失败: {e}")
 
-def build_metrics(quote, kline):
-    """把行情+K线合成判断指标"""
-    if not quote:
-        return None
-    m = dict(quote)
-    if kline is not None and len(kline) > 20:
-        close = kline["close"]
-        hi, lo = float(kline["high"].max()), float(kline["low"].min())
-        c = m["price"] or float(close.iloc[-1])
-        m["high_1y"] = hi
-        m["low_1y"] = lo
-        m["position"] = round((c - lo) / (hi - lo), 3) if hi > lo else 0.5
-        m["ma20"] = round(float(close.tail(20).mean()), 2)
-        m["ma60"] = round(float(close.tail(60).mean()), 2) if len(close) >= 60 else None
-        m["above_ma20"] = c > m["ma20"]
-        m["above_ma60"] = (c > m["ma60"]) if m["ma60"] else None
-        m["kline"] = kline
-    else:
-        m.update({"high_1y": None, "low_1y": None, "position": 0.5,
-                  "ma20": None, "ma60": None,
-                  "above_ma20": None, "above_ma60": None})
-    return m
+    seen = set()
+    stock_news = []
+    for it in collected:
+        title = (it.get("title") or "").strip()
+        if not title or title in seen:
+            continue
+        seen.add(title)
+        it["title"] = title
+        it["time"] = _norm_time(it.get("time") or "")
+        it["summary"] = it.get("summary") or ""
+        it["source"] = it.get("source") or ""
+        it["url"] = it.get("url") or ""
+        stock_news.append(it)
+
+    if days:
+        try:
+            cutoff = (datetime.datetime.now() - datetime.timedelta(days=days)).strftime("%Y-%m-%d %H:%M:%S")
+            stock_news = [x for x in stock_news if not x.get("time") or x["time"] >= cutoff]
+        except Exception:
+            pass
+
+    stock_news.sort(key=lambda x: x.get("time") or "", reverse=True)
+    return stock_news, market_news
 
 
 # ---------------- 巨潮公告 ----------------
@@ -379,30 +525,33 @@ _cninfo_orgid_cache = {}
 
 
 def _cninfo_orgid(code):
-    """巨潮 orgId 动态查询（硬编码 gssx0{code} 对部分 601/000 失效）"""
+    code = str(code).strip()
     if code in _cninfo_orgid_cache:
         return _cninfo_orgid_cache[code]
     try:
         r = sess_get("http://www.cninfo.com.cn/new/data/szse_stock.json",
-                         headers={"User-Agent": UA}, timeout=15)
+                     headers={"User-Agent": UA}, timeout=15)
         for it in r.json().get("stockList", []):
             if str(it.get("code")) == code:
                 org = it.get("orgId")
                 _cninfo_orgid_cache[code] = org
                 return org
-    except Exception:
-        pass
-    # fallback
+    except Exception as e:
+        _log(f"_cninfo_orgid 查询失败 {code}: {e}")
     org = f"gssx0{code}"
     _cninfo_orgid_cache[code] = org
     return org
 
 
 def get_notices(code, days=None):
-    """巨潮公告全文检索（一次请求拿一页，不逐日扫）"""
-    days = days or config.NOTICE_DAYS
-    start = (datetime.now() - timedelta(days=days)).strftime("%Y-%m-%d")
-    end = datetime.now().strftime("%Y-%m-%d")
+    """巨潮公告全文检索（hisAnnouncement/query）。"""
+    code = str(code).strip()
+    try:
+        days = int(days) if days else int(getattr(config, "NOTICE_DAYS", 30) or 30)
+    except Exception:
+        days = 30
+    start = (datetime.datetime.now() - datetime.timedelta(days=days)).strftime("%Y-%m-%d")
+    end = datetime.datetime.now().strftime("%Y-%m-%d")
     org = _cninfo_orgid(code)
 
     url = "http://www.cninfo.com.cn/new/hisAnnouncement/query"
@@ -417,135 +566,125 @@ def get_notices(code, days=None):
     }
     try:
         r = sess_post(url, data=data,
-                          headers={"User-Agent": UA,
-                                   "Referer": "http://www.cninfo.com.cn/"},
-                          timeout=20)
+                      headers={"User-Agent": UA,
+                               "Referer": "http://www.cninfo.com.cn/"},
+                      timeout=20)
         j = r.json()
-        out = []
-        for it in (j.get("announcements") or []):
-            ts = it.get("announcementTime")
-            dt = datetime.fromtimestamp(ts / 1000).strftime("%Y-%m-%d") if ts else ""
-            out.append({
-                "date": dt,
-                "title": str(it.get("announcementTitle", "")).replace("<em>", "").replace("</em>", ""),
-                "type": it.get("announcementTypeName") or "",
-                "url": "http://static.cninfo.com.cn/" + (it.get("adjunctUrl") or ""),
-            })
-        # 有的返回带 html 标签，清理
-        return out
     except Exception as e:
-        _log(f"巨潮公告失败: {e}")
+        _log(f"get_notices 请求失败 {code}: {e}")
         return []
 
-
-# ---------------- 新闻（东财）----------------
-
-def get_news(code, days=None, name=None):
-    """
-    个股新闻 + 市场快讯。
-
-    现状（2026-11 实测）：
-      - 东财 search-api-web 已废弃，只返回 passportWeb
-      - akshare stock_news_em 走同端点，同样失效
-      - 同花顺 basic.10jqka.com.cn/api/stockph/news 返回空
-      - 东财 np-listapi 快讯可用，但个股命中率极低（800 条 0 命中）
-
-    所以：返回两个东西
-      - market: 全市场快讯（大盘背景，稳定可用）
-      - stock:  个股新闻（当前基本为空，UI 上要如实说明）
-    """
-    days = days or config.NEWS_DAYS
-    cutoff = datetime.now() - timedelta(days=days)
-
-    market = []
-    for page in range(1, 3):
-        try:
-            r = sess_get(
-                "https://np-listapi.eastmoney.com/comm/web/getNewsByColumns",
-                params={"client": "web", "biz": "web_news_col",
-                        "column": "345", "order": "1", "needInteractData": "0",
-                        "page_index": str(page), "page_size": "50",
-                        "req_trace": "1",
-                        "fields": "code,showTime,title,mediaName,summary,url"},
-                headers={"Referer": "https://finance.eastmoney.com/"})
-            items = (r.json().get("data") or {}).get("list") or []
-        except Exception as e:
-            _log(f"快讯失败: {e}")
-            break
-        if not items:
-            break
-        for it in items:
-            t = it.get("showTime") or ""
+    out = []
+    for it in (j.get("announcements") or []):
+        if not isinstance(it, dict):
+            continue
+        ts = it.get("announcementTime")
+        dt = ""
+        if ts:
             try:
-                dt = pd.to_datetime(t)
+                dt = datetime.datetime.fromtimestamp(float(ts) / 1000).strftime("%Y-%m-%d")
             except Exception:
-                continue
-            if dt < cutoff:
-                continue
-            market.append({
-                "time": str(dt),
-                "title": it.get("title") or "",
-                "summary": (it.get("summary") or "")[:200],
-                "source": it.get("mediaName") or "",
-                "url": it.get("url") or "",
-            })
-        if len(market) >= 60:
-            break
+                dt = _norm_time(ts)[:10]
+        title = str(it.get("announcementTitle", "")).replace("<em>", "").replace("</em>", "")
+        title = _strip_html(title)
+        if not title:
+            continue
+        adj = it.get("adjunctUrl") or ""
+        out.append({
+            "date": dt, "time": dt, "title": title,
+            "type": it.get("announcementTypeName") or "",
+            "summary": "", "source": "巨潮公告",
+            "url": ("http://static.cninfo.com.cn/" + adj) if adj else "",
+        })
+    out.sort(key=lambda x: x.get("date") or "", reverse=True)
+    return out
 
-    market.sort(key=lambda x: x["time"], reverse=True)
 
-    # 个股新闻：从快讯里过滤（命中率低，命中则有用）
-    alias = []
+def get_announcements(code, days=30):
+    return get_notices(code, days=days)
+
+
+# ---------------- 巨潮互动易（两步） ----------------
+
+def get_interactive(code, page_size=20):
+    """投资者提问 + 公司回复。第一步 queryKeyboardInfo 拿 orgId，第二步 company/question。"""
+    code = str(code).strip()
     try:
-        from . import store
-        w = store.get_watch(code)
-        if w:
-            alias = list(w.get("tags") or []) + [w.get("name") or ""]
-    except Exception:
-        pass
-    if name:
-        alias.append(name)
-    alias = [a for a in dict.fromkeys(alias) if a and len(a) >= 2]
-
-    stock_news = []
-    if alias:
-        for m in market:
-            blob = m["title"] + " " + m["summary"]
-            if code in blob or any(a in blob for a in alias):
-                stock_news.append(m)
-
-    return stock_news, market
-
-
-def get_market_news(size=30):
-    """东财全球资讯 7×24 快讯 —— 用来判断大盘情绪和宏观背景"""
-    try:
-        r = sess_get("https://np-listapi.eastmoney.com/comm/web/getNewsByColumns",
-                         params={"client": "web", "biz": "web_news_col",
-                                 "column": "345", "order": "1", "needInteractData": "0",
-                                 "page_index": "1", "page_size": str(size),
-                                 "req_trace": "1",
-                                 "fields": "code,showTime,title,mediaName,summary,url"},
-                         headers={"User-Agent": UA,
-                                  "Referer": "https://finance.eastmoney.com/"},
-                         timeout=15)
-        items = (r.json().get("data") or {}).get("list") or []
-        return [{
-            "time": it.get("showTime") or "",
-            "title": it.get("title") or "",
-            "summary": (it.get("summary") or "")[:200],
-            "source": it.get("mediaName") or "",
-            "url": it.get("url") or "",
-        } for it in items]
+        r1 = sess_post(
+            "https://irm.cninfo.com.cn/newircs/index/queryKeyboardInfo",
+            data={"keyWord": code},
+            headers={"User-Agent": UA, "Referer": "https://irm.cninfo.com.cn/"},
+            timeout=15,
+        )
+        d1 = r1.json().get("data") or []
     except Exception as e:
-        _log(f"全球资讯失败: {e}")
+        _log(f"get_interactive 第一步失败 {code}: {e}")
+        return []
+    if not d1:
+        return []
+    org_id = None
+    for it in d1:
+        if isinstance(it, dict) and str(it.get("stockCode") or it.get("secid") or "") == code:
+            org_id = it.get("secid")
+            break
+    if org_id is None:
+        org_id = d1[0].get("secid") if isinstance(d1[0], dict) else None
+    if not org_id:
         return []
 
+    params = {
+        "_t": int(time.time() * 1000), "stockcode": code, "orgId": org_id,
+        "pageSize": str(page_size), "pageNum": "1",
+        "keyWord": "", "startDay": "", "endDay": "",
+    }
+    try:
+        r2 = sess_post(
+            "https://irm.cninfo.com.cn/newircs/company/question",
+            params=params,
+            headers={"User-Agent": UA, "Referer": "https://irm.cninfo.com.cn/"},
+            timeout=15,
+        )
+        js = r2.json()
+    except Exception as e:
+        _log(f"get_interactive 第二步失败 {code}: {e}")
+        return []
 
-# ---------------- 研报（东财）----------------
+    rows = js.get("rows") or js.get("data") or []
+    out = []
+    for it in rows:
+        if not isinstance(it, dict):
+            continue
+        pd_ = it.get("pubDate")
+        t = ""
+        if pd_:
+            try:
+                t = datetime.datetime.fromtimestamp(float(pd_) / 1000).strftime("%Y-%m-%d %H:%M")
+            except Exception:
+                t = _norm_time(pd_)
+        q = _strip_html(it.get("mainContent") or it.get("question") or "")
+        a = _strip_html(it.get("attachedContent") or it.get("answer") or "")
+        if not q and not a:
+            continue
+        out.append({
+            "time": t, "title": q[:60] if q else a[:60],
+            "question": q, "answer": a or None,
+            "answerer": it.get("attachedAuthor") or "",
+            "summary": a, "source": "巨潮互动易",
+            "url": it.get("url") or "",
+        })
+    out.sort(key=lambda x: x.get("time") or "", reverse=True)
+    return out
+
+
+def get_irm(code, page_size=20):
+    return get_interactive(code, page_size=page_size)
+
+
+# ---------------- 研报（东财） ----------------
 
 def get_reports(code, max_pages=1):
-    """个股研报 + 评级 + 三年EPS预测"""
+    """个股研报 + 评级 + 三年 EPS 预测。"""
+    code = str(code).strip()
     url = "https://reportapi.eastmoney.com/report/list"
     out = []
     for page in range(1, max_pages + 1):
@@ -558,23 +697,35 @@ def get_reports(code, max_pages=1):
         }
         try:
             r = em_get(url, params=params, headers={"Referer": "https://data.eastmoney.com/"})
-            d = r.json()
+            txt = r.text.strip()
+            if txt.startswith("(") and txt.endswith(")"):
+                txt = txt[1:-1]
+            d = json.loads(txt) if txt else {}
         except Exception as e:
-            _log(f"研报失败: {e}")
+            _log(f"get_reports 失败 {code}: {e}")
             break
         rows = d.get("data") or []
         if not rows:
             break
         for it in rows:
+            if not isinstance(it, dict):
+                continue
+            title = _strip_html(it.get("title") or "")
+            if not title:
+                continue
+            info_code = it.get("infoCode") or ""
+            u = f"https://data.eastmoney.com/report/info/{info_code}.html" if info_code else ""
             out.append({
                 "date": (it.get("publishDate") or "")[:10],
-                "org": it.get("orgSName") or "",
-                "title": it.get("title") or "",
+                "time": _norm_time(it.get("publishDate") or ""),
+                "org": it.get("orgSName") or "", "title": title,
                 "rating": it.get("emRatingName") or "",
                 "eps_cur": it.get("predictThisYearEps"),
                 "eps_next": it.get("predictNextYearEps"),
                 "industry": it.get("indvInduName") or "",
-                "info_code": it.get("infoCode") or "",
+                "info_code": info_code,
+                "summary": _strip_html(it.get("summary") or ""),
+                "source": "东财研报", "url": u,
             })
         if page >= (d.get("TotalPage", 1) or 1):
             break
@@ -582,193 +733,100 @@ def get_reports(code, max_pages=1):
     return out
 
 
-# ---------------- 互动易问答（巨潮）----------------
+# ---------------- 行情（腾讯） ----------------
 
-def get_irm(code, page_size=20):
-    """投资者提问 + 公司回复 —— 这块信息别处拿不到"""
+def get_quote(code):
+    """腾讯行情：价格 + PE/PB/市值/换手率/涨跌停/量比。"""
+    code = str(code).strip()
+    prefix = _market_prefix_lower(code)
+    url = f"https://qt.gtimg.cn/q={prefix}{code}"
     try:
-        r1 = sess_post("https://irm.cninfo.com.cn/newircs/index/queryKeyboardInfo",
-                           data={"keyWord": code},
-                           headers={"User-Agent": UA}, timeout=10)
-        d1 = r1.json().get("data") or []
-        if not d1:
-            return []
-        org_id = d1[0].get("secid")
-        params = {"_t": 1, "stockcode": code, "orgId": org_id,
-                  "pageSize": page_size, "pageNum": 1,
-                  "keyWord": "", "startDay": "", "endDay": ""}
-        r2 = sess_post("https://irm.cninfo.com.cn/newircs/company/question",
-                           params=params, headers={"User-Agent": UA}, timeout=10)
-        rows = r2.json().get("rows") or []
-        out = []
-        for it in rows:
-            pd_ = it.get("pubDate")
-            out.append({
-                "time": datetime.fromtimestamp(pd_ / 1000).strftime("%Y-%m-%d %H:%M") if pd_ else "",
-                "question": (it.get("mainContent") or "").strip(),
-                "answer": (it.get("attachedContent") or "").strip() or None,
-                "answerer": it.get("attachedAuthor") or "",
-            })
-        return out
+        req = urllib.request.Request(url, headers={"User-Agent": UA})
+        raw = urllib.request.urlopen(req, timeout=10).read().decode("gbk")
+        vals = raw.split('"')[1].split("~")
+        if len(vals) < 53:
+            return {}
+
+        def f(i):
+            try:
+                return float(vals[i]) if vals[i] else 0.0
+            except (ValueError, IndexError):
+                return 0.0
+
+        return {
+            "code": code, "name": vals[1], "price": f(3), "prev_close": f(4),
+            "open": f(5), "volume": f(6), "change_amt": f(31), "change": f(31),
+            "pct": f(32), "change_pct": f(32), "high": f(33), "low": f(34),
+            "amount_wan": f(37), "turnover_pct": f(38), "pe_ttm": f(39),
+            "amplitude_pct": f(43), "mcap_yi": f(44), "float_mcap_yi": f(45),
+            "pb": f(46), "limit_up": f(47), "limit_down": f(48),
+            "vol_ratio": f(49), "pe_static": f(52),
+            "time": _norm_time(vals[30] or ""), "source": "tencent",
+        }
     except Exception as e:
-        _log(f"互动易失败: {e}")
-        return []
+        _log(f"get_quote 失败 {code}: {e}")
+        return {}
 
 
-# ---------------- 龙虎榜 ----------------
+# ---------------- 数据源探测 ----------------
 
-def get_lhb(code, days=90):
-    end = datetime.now()
-    start = end - timedelta(days=days)
-    rows = em_datacenter(
-        "RPT_DAILYBILLBOARD_DETAILSNEW",
-        filter_str=f"(SECURITY_CODE=\"{code}\")(TRADE_DATE>='{start:%Y-%m-%d}')",
-        page_size=20, sort_columns="TRADE_DATE", sort_types="-1")
-    out = []
-    for r in rows:
-        out.append({
-            "date": (r.get("TRADE_DATE") or "")[:10],
-            "reason": r.get("EXPLANATION") or "",
-            "net": float(r.get("BILLBOARD_NET_AMT") or 0),
-            "pct": float(r.get("CHANGE_RATE") or 0),
-        })
-    return out
+def probe_sources(sample_code="600500"):
+    """检测 6 个外部数据源的连通性与返回条数。"""
+    code = str(sample_code).strip()
 
-
-# ---------------- 解禁 ----------------
-
-def get_lockup(code, days_ahead=180):
-    """限售解禁。字段注意：CURRENT_FREE_SHARES 单位是【万股】，FREE_RATIO 是小数。"""
-    rows = em_datacenter(
-        "RPT_LIFT_STAGE",
-        filter_str=f"(SECURITY_CODE=\"{code}\")",
-        page_size=30, sort_columns="FREE_DATE", sort_types="-1")
-    out = []
-    now = datetime.now()
-    for r in rows:
-        d = (r.get("FREE_DATE") or "")[:10]
-        if not d:
-            continue
+    def _probe(name, fn):
+        start = time.time()
         try:
-            dd = datetime.strptime(d, "%Y-%m-%d")
-        except ValueError:
-            continue
-        future = dd >= now
-        if future and (dd - now).days > days_ahead:
-            continue
-        shares_wan = float(r.get("CURRENT_FREE_SHARES") or 0)
-        ratio = float(r.get("FREE_RATIO") or 0) * 100
-        out.append({
-            "date": d,
-            "shares": shares_wan * 1e4,      # 统一成股
-            "ratio": round(ratio, 2),
-            "mcap": float(r.get("LIFT_MARKET_CAP") or 0) * 1e4,
-            "type": r.get("FREE_SHARES_TYPE") or "",
-            "future": future,
-        })
-    return out
-
-
-# ---------------- 融资融券 ----------------
-
-def get_margin(code, size=10):
-    rows = em_datacenter(
-        "RPTA_WEB_RZRQ_GGMX",
-        filter_str=f"(SCODE=\"{code}\")",
-        page_size=size, sort_columns="DATE", sort_types="-1")
-    out = []
-    for r in rows:
-        out.append({
-            "date": (r.get("DATE") or "")[:10],
-            "rzye": float(r.get("RZYE") or 0),      # 融资余额
-            "rzjme": float(r.get("RZJME") or 0),    # 融资净买入
-            "rqye": float(r.get("RQYE") or 0),      # 融券余额
-        })
-    return out
-
-
-# ---------------- 股东户数 ----------------
-
-def get_holders(code):
-    rows = em_datacenter(
-        "RPT_HOLDERNUMLATEST",
-        filter_str=f"(SECURITY_CODE=\"{code}\")",
-        page_size=10, sort_columns="END_DATE", sort_types="-1")
-    out = []
-    for r in rows:
-        out.append({
-            "date": (r.get("END_DATE") or "")[:10],
-            "num": r.get("HOLDER_NUM"),
-            "chg": r.get("HOLDER_NUM_CHANGE"),
-            "ratio": r.get("HOLDER_NUM_RATIO"),
-        })
-    return out
-
-
-# ---------------- 聚合 ----------------
-
-def collect(stock, progress=None):
-    """
-    收集单只股票全部数据。
-    progress: 可选回调 progress(step_name, ok, detail)，服务端用来推进度。
-    签名向后兼容 —— 原来只传 stock 的调用不受影响。
-    """
-    code = stock["code"]
-
-    def step(name, fn, fmt=None):
-        if progress:
-            progress(name, "start", "")
-        try:
-            val = fn()
-            detail = fmt(val) if fmt else ""
-            if progress:
-                progress(name, "ok", detail)
-            return val
+            res = fn()
+            latency = int((time.time() - start) * 1000)
+            ok = bool(res)
+            detail = ""
+            if isinstance(res, tuple):
+                detail = f"个股 {len(res[0])} 条 / 快讯 {len(res[1])} 条"
+            elif isinstance(res, list):
+                detail = f"返回 {len(res)} 条"
+            elif isinstance(res, dict):
+                detail = f"字段 {len(res)} 个"
+            elif res is not None:
+                detail = str(res)[:80]
+            return {"name": name, "ok": ok, "latency_ms": latency,
+                    "detail": detail, "error": "" if ok else "空结果"}
         except Exception as e:
-            if progress:
-                progress(name, "fail", str(e)[:80])
-            _log(f"{name} 失败: {e}")
-            return None
+            latency = int((time.time() - start) * 1000)
+            _log(f"probe_sources {name} 失败: {e}")
+            return {"name": name, "ok": False, "latency_ms": latency,
+                    "detail": "", "error": str(e)}
 
-    q = step("行情", lambda: get_quote(code))
-    k = step("K线", lambda: get_kline(code))
-    m = build_metrics(q, k) if q else None
+    def _probe_tencent_quote():
+        url = "http://qt.gtimg.cn/q=sh600500"
+        req = urllib.request.Request(url, headers={"User-Agent": UA})
+        raw = urllib.request.urlopen(req, timeout=10).read().decode("gbk")
+        vals = raw.split('"')[1].split("~")
+        if len(vals) < 53:
+            return {}
+        return {"name": vals[1], "price": vals[3], "pct": vals[32]}
 
-    notices = step("公告", lambda: get_notices(code),
-                   lambda v: f"{len(v)}条") or []
+    def _probe_cninfo_irm():
+        return get_interactive("000001")
 
-    nr = step("新闻", lambda: get_news(code, name=stock.get("name")),
-              lambda v: f"{len(v[0])}个股/{len(v[1])}快讯")
-    news, market_news = nr if nr else ([], [])
-    reports = step("研报", lambda: get_reports(code),
-                   lambda v: f"{len(v)}篇") or []
-    irm = step("互动易", lambda: get_irm(code, 15),
-               lambda v: f"{len(v)}条") or []
-    lhb = step("龙虎榜", lambda: get_lhb(code, 120),
-               lambda v: f"{len(v)}条") or []
-    lockup = step("解禁", lambda: get_lockup(code),
-                  lambda v: f"{len(v)}批") or []
-    margin = step("两融", lambda: get_margin(code, 5),
-                  lambda v: f"{len(v)}条") or []
-    holders = step("股东", lambda: get_holders(code),
-                   lambda v: f"{len(v)}期") or []
+    tasks = [
+        ("东财快讯", lambda: getNewsByColumns(columns=("345", "347"), page_size=10)),
+        ("东财F10个股新闻", lambda: _fetch_f10_news(code)),
+        ("巨潮公告", lambda: get_notices(code, days=7)),
+        ("巨潮互动易", _probe_cninfo_irm),
+        ("东财研报", lambda: get_reports(code)),
+        ("腾讯行情", _probe_tencent_quote),
+    ]
 
-    return {
-        "stock": stock, "quote": m, "kline": k,
-        "notices": notices, "news": news, "market_news": market_news,
-        "reports": reports,
-        "irm": irm, "lhb": lhb, "lockup": lockup,
-        "margin": margin, "holders": holders,
-        "fetched_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-    }
-
-
-def collect_light(code, name=""):
-    """轻量版：只抓行情+K线，用于未关注的票快速出概览（懒抓取首选）"""
-    q = get_quote(code)
-    k = get_kline(code)
-    m = build_metrics(q, k) if q else None
-    return {"stock": {"code": code, "name": name}, "quote": m, "kline": k,
-            "notices": [], "news": [], "reports": [], "irm": [],
-            "lhb": [], "lockup": [], "margin": [], "holders": [],
-            "fetched_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S")}
+    results = []
+    with ThreadPoolExecutor(max_workers=6) as ex:
+        futures = {ex.submit(_probe, name, fn): name for name, fn in tasks}
+        for fut in as_completed(futures):
+            try:
+                results.append(fut.result())
+            except Exception as e:
+                results.append({"name": futures[fut], "ok": False,
+                                "latency_ms": 0, "detail": "", "error": str(e)})
+    order = {name: i for i, (name, _) in enumerate(tasks)}
+    results.sort(key=lambda x: order.get(x.get("name"), 99))
+    return results

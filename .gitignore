@@ -69,3 +69,8 @@ landing/
 
 
 .dsh-archive/
+.agents/PLAN.md
+.agents/HANDOFF.md
+.agents/scripts/
+.agents/tmp_tasks.json
+.agents/deepseek_trace.md
