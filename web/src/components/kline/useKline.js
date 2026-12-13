@@ -1,168 +1,149 @@
-import { onBeforeUnmount, onMounted, watch } from 'vue'
+import { init, dispose } from "klinecharts";
 
-const THEME_STYLES = {
-  dark: {
-    grid: 'rgba(255,255,255,0.06)',
-    axisText: '#94A3B8',
-    crosshairLabel: '#1E293B',
-    crosshairText: '#E2E8F0',
-  },
-  light: {
-    grid: 'rgba(15,23,42,0.06)',
-    axisText: '#64748B',
-    crosshairLabel: '#F1F5F9',
-    crosshairText: '#334155',
-  },
-}
+export function useKline(elRef) {
+  let chart = null;
+  let themeObserver = null;
 
-function resolveTheme() {
-  if (typeof document === 'undefined') return 'light'
-  const attr = document.documentElement.getAttribute('data-theme')
-  if (attr === 'dark') return 'dark'
-  return 'light'
-}
+  const getThemeStyles = () => {
+    const isDark = document.documentElement.getAttribute("data-theme") === "dark";
+    return {
+      grid: {
+        show: true,
+        horizontal: { color: isDark ? "rgba(255,255,255,0.06)" : "rgba(15,23,42,0.06)" },
+        vertical: { color: isDark ? "rgba(255,255,255,0.06)" : "rgba(15,23,42,0.06)" },
+      },
+      xAxis: {
+        axisLine: { color: isDark ? "rgba(148,163,184,0.2)" : "rgba(15,23,42,0.12)" },
+        tickText: { color: isDark ? "#94A3B8" : "#64748B" },
+      },
+      yAxis: {
+        axisLine: { color: isDark ? "rgba(148,163,184,0.2)" : "rgba(15,23,42,0.12)" },
+        tickText: { color: isDark ? "#94A3B8" : "#64748B" },
+      },
+      crosshair: {
+        horizontal: {
+          line: { color: isDark ? "#38BDF8" : "#2563EB", style: "dashed" },
+          text: {
+            backgroundColor: isDark ? "#131A26" : "#0F172A",
+            borderColor: isDark ? "#38BDF8" : "#2563EB",
+            color: "#F8FAFC",
+          },
+        },
+        vertical: {
+          line: { color: isDark ? "#38BDF8" : "#2563EB", style: "dashed" },
+          text: {
+            backgroundColor: isDark ? "#131A26" : "#0F172A",
+            borderColor: isDark ? "#38BDF8" : "#2563EB",
+            color: "#F8FAFC",
+          },
+        },
+      },
+    };
+  };
 
-function buildStyles(theme) {
-  const palette = THEME_STYLES[theme] || THEME_STYLES.light
+  const applyThemeStyles = () => {
+    if (!chart) return;
+    chart.setStyles(getThemeStyles());
+  };
+
+  const initChart = () => {
+    if (!elRef.value || chart) return chart;
+    const tStyles = getThemeStyles();
+    chart = init(elRef.value, {
+      locale: "zh-CN",
+      timezone: "Asia/Shanghai",
+      styles: {
+        ...tStyles,
+        candle: {
+          bar: {
+            upColor: "#3DDC97", downColor: "#FF5C7A",
+            upBorderColor: "#3DDC97", downBorderColor: "#FF5C7A",
+            upWickColor: "#3DDC97", downWickColor: "#FF5C7A",
+          },
+          priceMark: { last: { show: true } },
+        },
+        indicator: {
+          bars: [
+            { upColor: "rgba(61,220,151,.5)", downColor: "rgba(255,92,122,.5)",
+              noChangeColor: "rgba(138,143,163,.4)" },
+          ],
+        },
+      },
+    });
+    if (!themeObserver && typeof MutationObserver !== "undefined") {
+      themeObserver = new MutationObserver(() => applyThemeStyles());
+      themeObserver.observe(document.documentElement, {
+        attributes: true,
+        attributeFilter: ["data-theme"],
+      });
+    }
+    return chart;
+  };
+
+  const bindCrosshair = (onBar) => {
+    if (!chart) return;
+    chart.subscribeAction("onCrosshairChange", (data) => {
+      if (!data || !data.kLineData) return onBar(null);
+      onBar(data.kLineData);
+    });
+  };
+
+  const load = (bars) => {
+    if (!chart) return;
+    chart.applyNewData(
+      bars.map((b) => ({
+        timestamp: b.timestamp, open: b.open, high: b.high,
+        low: b.low, close: b.close, volume: b.volume, turnover: b.turnover,
+      }))
+    );
+  };
+
+  const loadTimeline = (points, preClose) => {
+    if (!chart) return;
+    // 分时：用 close=price 喂给图表（蜡烛退化为线）
+    chart.applyNewData(
+      points.map((p) => ({
+        timestamp: p.timestamp, open: p.price, high: p.price,
+        low: p.price, close: p.price, volume: p.volume,
+      }))
+    );
+    // 昨收基准虚线
+    if (preClose) {
+      chart.createOverlay({
+        name: "horizontalStraightLine",
+        mode: "normal",
+        points: [{ value: preClose }],
+        styles: {
+          line: { color: "#8A8FA3", style: "dashed", dashValue: [4, 4] },
+        },
+      });
+    }
+  };
+
+  const createMA = () => {
+    if (!chart) return;
+    chart.createIndicator("MA", false, { id: "candle_pane" });
+    chart.createIndicator("VOL", false, { id: "vol_pane" });
+  };
+
+  const setPeriod = () => {
+    if (!chart) return;
+    // 切周期时清掉 overlays（昨收线等）
+    chart.removeOverlay();
+  };
+
   return {
-    grid: {
-      horizontal: { color: palette.grid },
-      vertical: { color: palette.grid },
-    },
-    candle: {
-      priceMark: {
-        last: {
-          text: { color: palette.axisText },
-        },
-      },
-      tooltip: {
-        text: { color: palette.axisText },
-      },
-    },
-    xAxis: {
-      axisLine: { color: palette.grid },
-      tickLine: { color: palette.grid },
-      tickText: { color: palette.axisText },
-    },
-    yAxis: {
-      axisLine: { color: palette.grid },
-      tickLine: { color: palette.grid },
-      tickText: { color: palette.axisText },
-    },
-    crosshair: {
-      horizontal: {
-        line: { color: palette.axisText },
-        text: {
-          backgroundColor: palette.crosshairLabel,
-          color: palette.crosshairText,
-        },
-      },
-      vertical: {
-        line: { color: palette.axisText },
-        text: {
-          backgroundColor: palette.crosshairLabel,
-          color: palette.crosshairText,
-        },
-      },
-    },
-  }
-}
-
-export function useKline(options = {}) {
-  const { chartRef, chart: externalChart } = options
-
-  let chart = externalChart || null
-  let observer = null
-  let currentTheme = 'light'
-  let disposed = false
-
-  function getChart() {
-    if (chart) return chart
-    const el = chartRef && chartRef.value
-    if (el && typeof el.getChart === 'function') {
-      chart = el.getChart()
-    }
-    return chart
-  }
-
-  function applyTheme(theme) {
-    const instance = getChart()
-    if (!instance || typeof instance.setStyles !== 'function') return
-    currentTheme = theme
-    try {
-      instance.setStyles(buildStyles(theme))
-    } catch (e) {
-      // ignore style application errors
-    }
-  }
-
-  function syncTheme() {
-    if (disposed) return
-    const theme = resolveTheme()
-    if (theme !== currentTheme) {
-      applyTheme(theme)
-    }
-  }
-
-  function startObserver() {
-    if (typeof MutationObserver === 'undefined' || typeof document === 'undefined') return
-    if (observer) return
-    observer = new MutationObserver((mutations) => {
-      for (const mutation of mutations) {
-        if (mutation.type === 'attributes' && mutation.attributeName === 'data-theme') {
-          syncTheme()
-          break
-        }
+    initChart, bindCrosshair, load, loadTimeline, createMA, setPeriod,
+    getChart: () => chart,
+    disposeChart: () => {
+      if (themeObserver) {
+        themeObserver.disconnect();
+        themeObserver = null;
       }
-    })
-    observer.observe(document.documentElement, {
-      attributes: true,
-      attributeFilter: ['data-theme'],
-    })
-  }
-
-  function stopObserver() {
-    if (observer) {
-      observer.disconnect()
-      observer = null
-    }
-  }
-
-  function dispose() {
-    disposed = true
-    stopObserver()
-    chart = null
-  }
-
-  onMounted(() => {
-    currentTheme = resolveTheme()
-    applyTheme(currentTheme)
-    startObserver()
-  })
-
-  if (chartRef && typeof watch === 'function') {
-    watch(
-      () => (chartRef.value ? chartRef.value.getChart && chartRef.value.getChart() : null),
-      (instance) => {
-        if (instance) {
-          chart = instance
-          applyTheme(currentTheme)
-        }
-      },
-      { immediate: false }
-    )
-  }
-
-  onBeforeUnmount(() => {
-    dispose()
-  })
-
-  return {
-    applyTheme,
-    syncTheme,
-    dispose,
-    getChart,
-  }
+      if (chart && elRef.value) {
+        dispose(elRef.value);
+        chart = null;
+      }
+    },
+  };
 }
-
-export default useKline
