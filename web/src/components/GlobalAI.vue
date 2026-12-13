@@ -1,121 +1,448 @@
 <template>
-  <div>
-    <!-- 对话记录 -->
-    <div v-for="(m, i) in messages" :key="i" class="gm" :class="m.role">
-      <div class="gm-label">{{ m.role === "user" ? "我" : "AI 助手" }}</div>
-      <div class="gm-bubble">{{ m.content }}</div>
+  <div class="global-ai">
+    <div class="ai-header">
+      <div class="ai-title">
+        <span class="ai-dot"></span>
+        <span>AI 投研助手</span>
+      </div>
+      <div class="ai-actions">
+        <button class="mini-btn" @click="expandAll">全部展开</button>
+        <button class="mini-btn" @click="collapseAll">全部折叠</button>
+      </div>
     </div>
 
-    <div v-if="streaming" class="gm assistant">
-      <div class="gm-label">AI 助手</div>
-      <div class="gm-bubble">{{ streamText }}<span style="opacity:.5">▌</span></div>
+    <div ref="listRef" class="ai-list" @scroll="onScroll">
+      <div
+        v-for="(msg, idx) in messages"
+        :key="msg.id"
+        class="msg-row"
+        :class="[msg.role, { collapsed: isCollapsed(msg, idx) }]"
+      >
+        <div
+          class="msg-summary"
+          v-if="isCollapsed(msg, idx)"
+          @click="toggleCollapse(msg.id)"
+        >
+          <span class="sum-role">{{ msg.role === 'user' ? '我' : 'AI' }}</span>
+          <span class="sum-meta">#{{ idx + 1 }}</span>
+          <span class="sum-text">{{ summaryOf(msg) }}</span>
+          <span class="sum-arrow">▸</span>
+        </div>
+
+        <div class="msg-body" v-else>
+          <div class="msg-head">
+            <span class="role-tag">{{ msg.role === 'user' ? '我' : 'AI 投研' }}</span>
+            <span class="msg-time">{{ msg.time }}</span>
+            <button
+              v-if="!isLatest(msg, idx)"
+              class="fold-btn"
+              @click="toggleCollapse(msg.id)"
+            >收起 ▾</button>
+          </div>
+
+          <div class="bubble" :class="msg.role">
+            <template v-if="msg.role === 'user'">
+              <div class="user-text">{{ msg.content }}</div>
+            </template>
+            <template v-else>
+              <div class="ai-card">
+                <div class="ai-content" v-html="renderRich(msg.content)"></div>
+                <div v-if="msg.streaming" class="stream-cursor">▍</div>
+                <div v-if="!msg.streaming && msg.content" class="followups">
+                  <button
+                    v-for="q in quickAsks"
+                    :key="q"
+                    class="followup-btn"
+                    @click="sendQuick(q)"
+                  >{{ q }}</button>
+                </div>
+              </div>
+            </template>
+          </div>
+        </div>
+      </div>
     </div>
 
-    <div v-if="!messages.length && !streaming" class="empty">
-      问我任何事，比如：<br />
-      「冠农最近的公告跟我的逻辑什么关系」<br />
-      「两只票现在哪个估值更低」<br />
-      「总结一下这周所有风险公告」
-    </div>
-
-    <!-- 输入 -->
-    <div class="gai-input">
-      <input v-model="q" placeholder="问点什么都行…"
-             @keyup.enter="ask" :disabled="streaming" />
-      <button class="gai-web" :class="{ on: webOn }" @click="webOn = !webOn"
-              :title="webOn ? '联网检索：开' : '联网检索：关'">{{ webOn ? "🌐" : "🔒" }}</button>
-      <button class="gai-send" @click="ask" :disabled="streaming || !q.trim()">➤</button>
-    </div>
-    <button v-if="messages.length" class="gai-clear" @click="clearAll">清空对话</button>
-    <div class="ai-note">AI 生成，非投资建议；上下文自动带上关注池与相关词条</div>
+    <transition name="fade">
+      <button
+        v-if="showJump"
+        class="jump-btn"
+        :class="{ pulsing: streaming }"
+        @click="jumpToLatest"
+      >
+        ↓ 跳转最新消息
+      </button>
+    </transition>
   </div>
 </template>
 
 <script setup>
-import { ref, onMounted, nextTick } from "vue";
-import { API_BASE } from "../env.js";
-import { api, req as rawReq } from "../api.js";
-import { postSSE } from "../sse.js";
+import { ref, computed, nextTick, watch } from 'vue'
 
-const messages = ref([]);
-const q = ref("");
-const streaming = ref(false);
-const streamText = ref("");
-const webOn = ref(true);
+const props = defineProps({
+  messages: { type: Array, default: () => [] }
+})
+const emit = defineEmits(['send'])
 
-async function loadHistory() {
-  try {
-    const h = await rawReq("/api/chat/global");
-    messages.value = h.map((x) => ({ role: x.role, content: x.content }));
-  } catch {}
+const listRef = ref(null)
+const showJump = ref(false)
+const collapsedIds = ref(new Set())
+const expandedIds = ref(new Set())
+
+const quickAsks = ['总结核心风险', '对比估值分位', '给出操作建议']
+
+const streaming = computed(() => props.messages.some(m => m.streaming))
+
+function isLatest(msg, idx) {
+  return idx === props.messages.length - 1
 }
 
-async function ask() {
-  const question = q.value.trim();
-  if (!question || streaming.value) return;
-  q.value = "";
-  messages.value.push({ role: "user", content: question });
-  streaming.value = true;
-  streamText.value = "";
-  try {
-    await postSSE(`${API_BASE}/api/ai/global`, { question, web: webOn.value }, {
-      onChunk: (text) => { streamText.value += text; },
-      onDone: () => {
-        messages.value.push({ role: "assistant", content: streamText.value });
-        streamText.value = "";
-      },
-      onError: (m) => {
-        messages.value.push({ role: "assistant", content: "⚠ " + m.msg });
-      },
-    });
-  } catch (e) {
-    messages.value.push({ role: "assistant", content: "⚠ " + e.message });
-  } finally {
-    streaming.value = false;
-    nextTick(() => window.scrollTo(0, 1e9));
+function isCollapsed(msg, idx) {
+  if (msg.streaming) return false
+  if (isLatest(msg, idx)) return false
+  if (expandedIds.value.has(msg.id)) return false
+  if (collapsedIds.value.has(msg.id)) return true
+  return true
+}
+
+function toggleCollapse(id) {
+  if (collapsedIds.value.has(id)) {
+    collapsedIds.value.delete(id)
+    expandedIds.value.add(id)
+  } else {
+    expandedIds.value.delete(id)
+    collapsedIds.value.add(id)
   }
+  collapsedIds.value = new Set(collapsedIds.value)
+  expandedIds.value = new Set(expandedIds.value)
 }
 
-async function clearAll() {
-  try { await rawReq("/api/chat/global", { method: "DELETE" }); } catch {}
-  messages.value = [];
+function expandAll() {
+  collapsedIds.value = new Set()
+  expandedIds.value = new Set(props.messages.map(m => m.id))
 }
 
-onMounted(loadHistory);
+function collapseAll() {
+  expandedIds.value = new Set()
+  collapsedIds.value = new Set(props.messages.map(m => m.id))
+}
+
+function summaryOf(msg) {
+  const text = (msg.content || '').replace(/\s+/g, ' ').trim()
+  return text.length > 28 ? text.slice(0, 28) + '…' : text
+}
+
+function escapeHtml(s) {
+  return s
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+}
+
+function renderRich(content) {
+  if (!content) return ''
+  let html = escapeHtml(content)
+  html = html.replace(
+    /\[(公告|研报|行情|新闻|财报|数据)\]/g,
+    '<span class="cite-badge">$1</span>'
+  )
+  html = html.replace(/\n/g, '<br/>')
+  return html
+}
+
+function onScroll() {
+  const el = listRef.value
+  if (!el) return
+  const distance = el.scrollHeight - el.scrollTop - el.clientHeight
+  showJump.value = distance > 150
+}
+
+function jumpToLatest() {
+  const el = listRef.value
+  if (!el) return
+  el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' })
+}
+
+function sendQuick(q) {
+  emit('send', q)
+}
+
+watch(
+  () => props.messages.length,
+  async () => {
+    await nextTick()
+    const el = listRef.value
+    if (!el) return
+    const distance = el.scrollHeight - el.scrollTop - el.clientHeight
+    if (distance < 200) {
+      el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' })
+    }
+  }
+)
+
+watch(
+  () => streaming.value,
+  async (val) => {
+    if (val) {
+      await nextTick()
+      const el = listRef.value
+      if (el) el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' })
+    }
+  }
+)
 </script>
 
 <style scoped>
-.gm{margin-bottom:14px}
-.gm-label{font-size:10.5px;color:var(--text-2);margin-bottom:4px}
-.gm.user .gm-bubble{
-  background:rgba(94,234,212,.1);border:1px solid rgba(94,234,212,.25);
-  border-radius:12px 12px 12px 4px;padding:10px 12px;font-size:13px;line-height:1.7;
-  white-space:pre-wrap;word-break:break-word;
+.global-ai {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  background: #f7f8fa;
+  border-radius: 12px;
+  overflow: hidden;
 }
-.gm.assistant .gm-bubble{
-  background:var(--card-bg);border:1px solid var(--card-border);
-  border-radius:12px 12px 4px 12px;padding:10px 12px;font-size:13px;line-height:1.8;
-  white-space:pre-wrap;word-break:break-word;
+
+.ai-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 16px;
+  background: linear-gradient(135deg, #1e293b, #334155);
+  color: #fff;
 }
-.gai-input{display:flex;gap:8px;margin-top:6px;position:sticky;bottom:90px}
-.gai-input input{
-  flex:1;background:var(--panel2);border:1px solid var(--line);
-  border-radius:12px;padding:11px 13px;outline:none;font-size:13.5px;
+
+.ai-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 600;
+  font-size: 15px;
 }
-.gai-send{
-  width:44px;border-radius:12px;background:var(--accent);color:#08090F;
-  font-size:16px;font-weight:700;
+
+.ai-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #22d3ee;
+  box-shadow: 0 0 8px #22d3ee;
 }
-.gai-send:disabled{opacity:.4}
-.gai-send:active{opacity:.7}
-.gai-web{
-  width:44px;border-radius:12px;font-size:16px;
-  background:var(--panel2);border:1px solid var(--line);
+
+.ai-actions {
+  display: flex;
+  gap: 8px;
 }
-.gai-web.on{background:rgba(94,234,212,.14);border-color:rgba(94,234,212,.4)}
-.gai-clear{
-  margin:12px auto 0;display:block;font-size:11.5px;color:var(--text-2);
-  padding:5px 14px;border-radius:12px;border:1px solid var(--line);
+
+.mini-btn {
+  border: 1px solid rgba(255, 255, 255, 0.3);
+  background: rgba(255, 255, 255, 0.1);
+  color: #fff;
+  font-size: 12px;
+  padding: 4px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: all 0.2s;
 }
-.gai-clear:active{opacity:.6}
+
+.mini-btn:hover {
+  background: rgba(255, 255, 255, 0.22);
+}
+
+.ai-list {
+  flex: 1;
+  overflow-y: auto;
+  padding: 16px;
+  scroll-behavior: smooth;
+}
+
+.msg-row {
+  margin-bottom: 14px;
+}
+
+.msg-summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  background: #fff;
+  border: 1px solid #e5e7eb;
+  border-radius: 8px;
+  cursor: pointer;
+  font-size: 13px;
+  color: #64748b;
+  transition: all 0.2s;
+}
+
+.msg-summary:hover {
+  border-color: #94a3b8;
+  background: #f8fafc;
+}
+
+.sum-role {
+  font-weight: 600;
+  color: #334155;
+  flex-shrink: 0;
+}
+
+.sum-meta {
+  color: #94a3b8;
+  font-size: 12px;
+  flex-shrink: 0;
+}
+
+.sum-text {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sum-arrow {
+  color: #94a3b8;
+  flex-shrink: 0;
+}
+
+.msg-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+  font-size: 12px;
+  color: #94a3b8;
+}
+
+.role-tag {
+  font-weight: 600;
+  color: #475569;
+}
+
+.fold-btn {
+  margin-left: auto;
+  border: none;
+  background: transparent;
+  color: #94a3b8;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.fold-btn:hover {
+  color: #475569;
+}
+
+.bubble {
+  display: flex;
+}
+
+.bubble.user {
+  justify-content: flex-end;
+}
+
+.user-text {
+  max-width: 78%;
+  padding: 10px 14px;
+  background: linear-gradient(135deg, #3b82f6, #2563eb);
+  color: #fff;
+  border-radius: 12px 12px 2px 12px;
+  font-size: 14px;
+  line-height: 1.6;
+  word-break: break-word;
+}
+
+.ai-card {
+  max-width: 88%;
+  padding: 14px 16px;
+  background: #fff;
+  border: 1px solid #e5e7eb;
+  border-radius: 12px 12px 12px 2px;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.04);
+}
+
+.ai-content {
+  font-size: 14px;
+  line-height: 1.75;
+  color: #1e293b;
+  word-break: break-word;
+}
+
+.ai-content :deep(.cite-badge) {
+  display: inline-block;
+  padding: 1px 8px;
+  margin: 0 2px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #0369a1;
+  background: #e0f2fe;
+  border: 1px solid #bae6fd;
+  border-radius: 999px;
+  vertical-align: middle;
+}
+
+.stream-cursor {
+  display: inline-block;
+  color: #3b82f6;
+  animation: blink 1s steps(2) infinite;
+}
+
+@keyframes blink {
+  50% { opacity: 0; }
+}
+
+.followups {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px dashed #e5e7eb;
+}
+
+.followup-btn {
+  padding: 6px 12px;
+  font-size: 12px;
+  color: #2563eb;
+  background: #eff6ff;
+  border: 1px solid #bfdbfe;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: all 0.2s;
+}
+
+.followup-btn:hover {
+  background: #dbeafe;
+  border-color: #93c5fd;
+}
+
+.jump-btn {
+  position: absolute;
+  right: 20px;
+  bottom: 20px;
+  padding: 8px 16px;
+  font-size: 13px;
+  color: #fff;
+  background: #2563eb;
+  border: none;
+  border-radius: 999px;
+  box-shadow: 0 4px 12px rgba(37, 99, 235, 0.35);
+  cursor: pointer;
+  z-index: 10;
+}
+
+.jump-btn.pulsing {
+  animation: pulse 1.4s ease-in-out infinite;
+}
+
+@keyframes pulse {
+  0%, 100% { box-shadow: 0 4px 12px rgba(37, 99, 235, 0.35); }
+  50% { box-shadow: 0 4px 20px rgba(37, 99, 235, 0.75); }
+}
+
+.fade-enter-active,
+.fade-leave-active {
+  transition: opacity 0.2s;
+}
+
+.fade-enter-from,
+.fade-leave-to {
+  opacity: 0;
+}
 </style>
