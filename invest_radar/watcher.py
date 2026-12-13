@@ -454,15 +454,12 @@ def _fulltext_section(rules, st):
             key = f"kw:{title[:40]}"
             if key in seen:
                 continue
-            out["lines"].append(
-                f"🔧 [{r.get('date', '')}] {title[:60]}（{r.get('sec_name', '')}）")
-            out["alert"] = True
+            if len(out["lines"]) < max_lines:
+                out["lines"].append(
+                    f"🔧 [{r.get('date', '')}] {title[:60]}（{r.get('sec_name', '')}）")
+                out["alert"] = True
             seen.add(key)
             st.setdefault("seen_ids", []).append(key)
-            if len(out["lines"]) >= max_lines:
-                break
-        if len(out["lines"]) >= max_lines:
-            break
     return out
 
 
