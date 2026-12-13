@@ -1,5 +1,20 @@
 # -*- coding: utf-8 -*-
-"""数据抓取层：腾讯行情 / 巨潮公告互动易 / 东财新闻研报。单源失败不影响整体。"""
+"""数据抓取层：腾讯行情 / 巨潮公告互动易 / 东财新闻研报。单源失败不影响整体。
+
+⚠️ 数据源铁律（2026-12-13 全量实测，重构前必读 .agents/rules/datasource.md）
+  1. 巨潮 fulltextSearch/full：严禁传 sdate/edate。一旦带上，即使 isfulltext="true"
+     也直接返回 total=0（实测"铜价"：带日期=0 / 不带=10460）。必须 isfulltext="true"
+     （只搜标题时行业词命中 0）+ 本地按日期过滤，见 websearch._fetch_cninfo_fulltext。
+  2. 巨潮互动易只有深市有数据（002594=241 条 / 000001=15 条）；沪市 600500 / 601318
+     恒为 0（沪市问答在上交所 e 互动）。get_interactive 对 6/9 开头直接短路，勿放开。
+  3. 个股资讯主力 = 新浪 vCB_AllNewsStock（约 40 条，GBK HTML）；东财 F10 gszx 固定
+     10 条且不分页，只做补充，并且必须经 _filter_stock_news 按标的别名过滤——
+     F10 会混入 ETF/行业噪声（实测宁德时代首条是"主动ETF"）。
+  4. 已死接口别复活：东财 search-api-web（只剩 passportWeb）、同花顺 push/stock
+     （不按 code 过滤，返回全站流）、腾讯 news/info/search（type/limit 均 param error）、
+     财联社 cls.cn（迁 Next.js，旧 API 404）。
+  5. 东财一律走 em_get（串行 + 间隔 + 抖动）；腾讯/新浪/巨潮走 sess_get/sess_post。
+"""
 import os
 import re
 import json
@@ -390,8 +405,61 @@ def _fetch_f10_news(code):
     return items
 
 
+def _stock_alias(code, name=None):
+    """标的别名：代码 + 名称 + 关注池 tags，用于过滤资讯噪音。"""
+    alias = [str(code or ""), name or ""]
+    try:
+        from . import store
+        w = store.get_watch(code)
+        if w:
+            alias.append(w.get("name") or "")
+            alias += [str(t) for t in (w.get("tags") or [])]
+    except Exception:
+        pass
+    return [a for a in dict.fromkeys(alias) if a and len(a) >= 2]
+
+
+def _filter_stock_news(code, name, items):
+    """F10/新浪都会混入 ETF 与行业噪音（实测宁德时代首条是"主动ETF"），按标的别名过滤。"""
+    keys = _stock_alias(code, name) or [str(code)]
+    out = []
+    for it in items or []:
+        if not isinstance(it, dict):
+            continue
+        blob = (it.get("title") or "") + " " + (it.get("summary") or "")
+        if any(k in blob for k in keys):
+            out.append(it)
+    return out
+
+
+def _fetch_sina_news(code, limit=30):
+    """新浪个股资讯列表（GBK HTML 的 datelist 区块，约 40 条，时间倒序）。"""
+    code = str(code).strip()
+    if len(code) != 6 or not code.isdigit():
+        return []
+    prefix = _market_prefix_lower(code)
+    url = ("https://vip.stock.finance.sina.com.cn/corp/go.php/vCB_AllNewsStock/"
+           f"symbol/{prefix}{code}.phtml")
+    r = sess_get(url, headers={"Referer": "https://finance.sina.com.cn/"}, timeout=20)
+    r.encoding = "gbk"
+    blk = re.search(r'class="datelist"(.*?)</div>', r.text, re.S)
+    html = blk.group(1) if blk else ""
+    rows = re.findall(
+        r"(\d{4}-\d{2}-\d{2})&nbsp;(\d{2}:\d{2})&nbsp;&nbsp;"
+        r"<a[^>]+href='([^']+)'[^>]*>([^<]+)</a>", html)
+    out = []
+    for d0, t0, u0, t1 in rows[:limit]:
+        title = _strip_html(t1)
+        if not title:
+            continue
+        out.append({"title": title, "time": _norm_time(f"{d0} {t0}:00"),
+                    "summary": "", "source": "新浪财经", "url": u0})
+    return out
+
+
 def _fetch_qq_news(code):
-    """腾讯个股新闻（兜底）。"""
+    """腾讯个股新闻（兜底）。【废弃】实测 type/limit 参数均返回 param error、data 恒空，
+    保留签名只为兼容旧调用，不要接回 get_news。"""
     prefix = _market_prefix_lower(code)
     url = "https://proxy.finance.qq.com/ifzqgtimg/appstock/news/info/search"
     params = {"page": "1", "symbol": f"{prefix}{code}"}
@@ -486,9 +554,13 @@ def get_news(code, days=None, name=None):
 
     collected = []
     try:
-        collected.extend(_fetch_f10_news(code))
+        collected.extend(_filter_stock_news(code, name, _fetch_f10_news(code)))
     except Exception as e:
         _log(f"get_news F10 抓取失败 {code}: {e}")
+    try:
+        collected.extend(_filter_stock_news(code, name, _fetch_sina_news(code)))
+    except Exception as e:
+        _log(f"get_news 新浪个股资讯失败 {code}: {e}")
     try:
         collected.extend(_match_market_news(code, name, days, market=market_news))
     except Exception as e:
@@ -607,8 +679,15 @@ def get_announcements(code, days=30):
 # ---------------- 巨潮互动易（两步） ----------------
 
 def get_interactive(code, page_size=20):
-    """投资者提问 + 公司回复。第一步 queryKeyboardInfo 拿 orgId，第二步 company/question。"""
+    """投资者提问 + 公司回复。第一步 queryKeyboardInfo 拿 orgId，第二步 company/question。
+
+    覆盖范围：巨潮互动易只有深市（实测 002594 total=241、000001 total=15；
+    沪市 600500 / 601318 恒为 total=0）。沪市问答在上交所 e 互动，平台不同，勿白跑。
+    """
     code = str(code).strip()
+    if code.startswith(("6", "9")):
+        _log(f"互动易跳过沪市 {code}（沪市问答走 e 互动，未接入）")
+        return []
     try:
         r1 = sess_post(
             "https://irm.cninfo.com.cn/newircs/index/queryKeyboardInfo",
@@ -830,3 +909,207 @@ def probe_sources(sample_code="600500"):
     order = {name: i for i, (name, _) in enumerate(tasks)}
     results.sort(key=lambda x: order.get(x.get("name"), 99))
     return results
+
+
+# ---------------- K线（复用 klinefetch 的缓存与多源） ----------------
+
+def get_kline(code, period="day", count=250):
+    """日/周/月/分钟 K线 → DataFrame(date, open, close, high, low, volume)。
+
+    取数在 klinefetch.get_kline_bars（腾讯 qfq 前复权 + DB 缓存），此处只做
+    DataFrame 化：market.py 的 _kline_payload 依赖 r["date"].strftime。
+    """
+    code = str(code).strip()
+    empty = pd.DataFrame(columns=["date", "open", "close", "high", "low", "volume"])
+    try:
+        from . import klinefetch          # 延迟导入：klinefetch 反向依赖本模块
+        res = klinefetch.get_kline_bars(code, period) or {}
+        bars = res.get("bars") or []
+    except Exception as e:
+        _log(f"get_kline 失败 {code}/{period}: {e}")
+        return empty
+
+    rows = []
+    for b in bars:
+        ts = b.get("ts")
+        if not ts:
+            continue
+        try:
+            rows.append({
+                "date": datetime.datetime.fromtimestamp(float(ts) / 1000.0),
+                "open": float(b.get("o") or 0), "close": float(b.get("c") or 0),
+                "high": float(b.get("h") or 0), "low": float(b.get("l") or 0),
+                "volume": float(b.get("volume") or 0),
+            })
+        except (TypeError, ValueError):
+            continue
+    if not rows:
+        return empty
+    df = (pd.DataFrame(rows).sort_values("date")
+          .drop_duplicates("date").reset_index(drop=True))
+    return df.tail(int(count)).reset_index(drop=True) if count else df
+
+
+def build_metrics(quote, kline=None):
+    """行情 + K线 → 落库指标：补齐 save_quote 字段，并算一年高低/位置/均线。"""
+    if not quote:
+        return None
+    m = dict(quote)
+    try:
+        if kline is not None and len(kline):
+            closes = [float(x) for x in list(kline["close"])]
+            highs = [float(x) for x in list(kline["high"])]
+            lows = [float(x) for x in list(kline["low"])]
+            price = float(m.get("price") or 0)
+            if len(closes) >= 20:
+                m["ma20"] = round(sum(closes[-20:]) / 20, 2)
+                m["above_ma20"] = bool(price and price >= m["ma20"])
+            if len(closes) >= 60:
+                m["ma60"] = round(sum(closes[-60:]) / 60, 2)
+                m["above_ma60"] = bool(price and price >= m["ma60"])
+            hi, lo = max(highs[-250:]), min(lows[-250:])
+            if hi > 0 and lo > 0:
+                m["high_1y"], m["low_1y"] = round(hi, 2), round(lo, 2)
+                if price and hi > lo:
+                    pos = (price - lo) / (hi - lo) * 100
+                    m["position"] = round(max(0.0, min(100.0, pos)), 1)
+    except Exception as e:
+        _log(f"build_metrics 指标计算失败: {e}")
+    return m
+
+
+# ---------------- 筹码类（东财 datacenter） ----------------
+
+def get_holders(code, page_size=10):
+    """股东户数（季度）。前端用 num/ratio，故同时保留 holder_num 字段。"""
+    code = str(code).strip()
+    rows = em_datacenter(
+        "RPT_HOLDERNUMLATEST",
+        filter_str=f'(SECURITY_CODE="{code}")',
+        page_size=page_size, sort_columns="END_DATE", sort_types="-1")
+    out = []
+    for r in rows:
+        out.append({
+            "date": str(r.get("END_DATE") or "")[:10],
+            "num": r.get("HOLDER_NUM"), "holder_num": r.get("HOLDER_NUM"),
+            "ratio": r.get("HOLDER_NUM_RATIO"),
+            "change_num": r.get("HOLDER_NUM_CHANGE"),
+            "avg_shares": r.get("AVG_FREE_SHARES"),
+        })
+    return out
+
+
+def get_margin(code, page_size=10):
+    """融资融券明细（日级）。金额单位：元。"""
+    code = str(code).strip()
+    rows = em_datacenter(
+        "RPTA_WEB_RZRQ_GGMX",
+        filter_str=f'(SCODE="{code}")',
+        page_size=page_size, sort_columns="DATE", sort_types="-1")
+    out = []
+    for r in rows:
+        out.append({
+            "date": str(r.get("DATE") or "")[:10],
+            "rzye": r.get("RZYE"), "rzmre": r.get("RZMRE"), "rzche": r.get("RZCHE"),
+            "rqye": r.get("RQYE"), "rqmcl": r.get("RQMCL"), "rqchl": r.get("RQCHL"),
+            "rzrqye": r.get("RZRQYE"),
+        })
+    return out
+
+
+def get_lockup(code, forward_days=90):
+    """限售解禁。upcoming=True 表示未来 forward_days 天内待解禁。"""
+    code = str(code).strip()
+    rows = em_datacenter(
+        "RPT_LIFT_STAGE",
+        filter_str=f'(SECURITY_CODE="{code}")',
+        page_size=20, sort_columns="FREE_DATE", sort_types="-1")
+    today = datetime.datetime.now().strftime("%Y-%m-%d")
+    horizon = (datetime.datetime.now()
+               + datetime.timedelta(days=int(forward_days or 90))).strftime("%Y-%m-%d")
+    out = []
+    for r in rows:
+        d = str(r.get("FREE_DATE") or "")[:10]
+        out.append({
+            "date": d,
+            "type": r.get("LIMITED_STOCK_TYPE") or "",
+            "shares": r.get("FREE_SHARES_NUM"),
+            "ratio": r.get("FREE_RATIO"),
+            "upcoming": bool(d and today <= d <= horizon),
+        })
+    out.sort(key=lambda x: x["date"])
+    return out
+
+
+def get_lhb(code, days=120):
+    """龙虎榜上榜记录（近 N 天），净买入单位万元。"""
+    code = str(code).strip()
+    start = (datetime.datetime.now()
+             - datetime.timedelta(days=int(days or 120))).strftime("%Y-%m-%d")
+    rows = em_datacenter(
+        "RPT_DAILYBILLBOARD_DETAILSNEW",
+        filter_str=f"(TRADE_DATE>='{start}')(SECURITY_CODE=\"{code}\")",
+        page_size=50, sort_columns="TRADE_DATE", sort_types="-1")
+    out = []
+    for r in rows:
+        try:
+            net = round(float(r.get("BILLBOARD_NET_AMT") or 0) / 1e4, 1)
+        except (TypeError, ValueError):
+            net = 0.0
+        out.append({
+            "date": str(r.get("TRADE_DATE") or "")[:10],
+            "reason": r.get("EXPLANATION") or "",
+            "net_buy": net, "net_buy_wan": net,
+            "turnover_pct": r.get("TURNOVERRATE"),
+            "close": r.get("CLOSE_PRICE"), "change_pct": r.get("CHANGE_RATE"),
+        })
+    return out
+
+
+# ---------------- 沪铜主连（有色股主变量） ----------------
+
+_CU_KLINE = ("https://stock2.finance.sina.com.cn/futures/api/jsonp.php/"
+             "var%20_cu=/InnerFuturesNewService.getDailyKLine?symbol=CU0")
+
+
+def get_copper_futures(days=30):
+    """沪铜主连：新浪内盘期货日K（2005 至今）。返回 latest/chg/ma/high_1y。"""
+    try:
+        r = sess_get(_CU_KLINE, headers={"Referer": "https://finance.sina.com.cn"},
+                     timeout=20)
+        m = re.search(r"\((\[.*\])\)", r.text, re.S)
+        if not m:
+            return None
+        rows = json.loads(m.group(1))
+    except Exception as e:
+        _log(f"沪铜K线失败: {e}")
+        return None
+
+    closes, dates = [], []
+    for x in rows:
+        try:
+            closes.append(float(x["c"]))
+            dates.append(str(x.get("d") or "")[:10])
+        except (KeyError, TypeError, ValueError):
+            continue
+    if len(closes) < 21:
+        return None
+
+    latest = closes[-1]
+
+    def chg(n):
+        if len(closes) > n and closes[-1 - n]:
+            return round((latest / closes[-1 - n] - 1) * 100, 2)
+        return 0.0
+
+    ma20 = sum(closes[-20:]) / 20
+    ma60 = sum(closes[-60:]) / 60 if len(closes) >= 60 else ma20
+    year = closes[-250:] if len(closes) >= 250 else closes
+    return {
+        "date": dates[-1] if dates else "",
+        "latest": latest,
+        "chg_1d": chg(1), "chg_5d": chg(5), "chg_20d": chg(20),
+        "ma20": round(ma20), "ma60": round(ma60),
+        "high_1y": max(year), "low_1y": min(year),
+        "bars": len(closes),
+    }

@@ -152,15 +152,16 @@ def _fetch_cninfo_fulltext(q, days=7, limit=30):
         return items
     end = datetime.now()
     start = end - timedelta(days=int(days or 7))
+    # 坑（2026-12 实测）：该端点一旦带 sdate/edate，即使 isfulltext=true 也直接
+    # 返回 total=0（铜价：带 sdate=0 / 不带 sdate=10460）；seDate 参数被忽略。
+    # 所以服务端不传日期，时间窗一律本地过滤。
     payload = {
         "searchkey": q,
-        "sdate": start.strftime("%Y-%m-%d"),
-        "edate": end.strftime("%Y-%m-%d"),
-        "isfulltext": "false",
+        "isfulltext": "true",
         "sortName": "pubdate",
         "sortType": "desc",
         "pageNum": "1",
-        "pageSize": str(limit or 30),
+        "pageSize": str(min(int(limit or 30) * 3, 100)),
     }
     try:
         js = _cninfo_fulltext_post(payload)
@@ -188,6 +189,13 @@ def _fetch_cninfo_fulltext(q, days=7, limit=30):
                 date = datetime.fromtimestamp(v).strftime("%Y-%m-%d %H:%M:%S")
             except Exception:
                 date = ""
+        # 本地时间窗过滤（服务端不能用 sdate/edate，见上）
+        if date:
+            try:
+                if datetime.strptime(str(date)[:19], "%Y-%m-%d %H:%M:%S") < start:
+                    continue
+            except Exception:
+                pass
         adj = it.get("adjunctUrl") or ""
         url = f"http://static.cninfo.com.cn/{adj}" if adj else (it.get("url") or "")
         sec_name = it.get("secName") or it.get("sec_name") or it.get("stockName") or ""
@@ -310,3 +318,26 @@ def em_news_search(q, days=7, limit=10):
         results = results[:limit]
 
     return results
+
+
+# ---------------- 兼容层 ----------------
+# server/routers/ai.py 与 market.py 仍按旧名 web_search(q, limit) 调用，
+# 这里保留同名入口，内部转到 em_news_search，避免 ImportError 拖垮整个后端。
+
+def web_search(q, limit=12):
+    """统一检索入口：东财快讯 + 个股资讯 + 巨潮公告全文，按时间倒序去重。
+
+    时间窗取 365 天：巨潮公告是回溯性资料，行业词（铜价/加工费）30 天内常常为 0，
+    窗口太窄会让检索看起来"又是空的"。
+    """
+    try:
+        return em_news_search(q, days=365, limit=limit)
+    except Exception as e:
+        _safe_log(f"[websearch] web_search failed: {e}")
+        return []
+
+
+def cninfo_fulltext(q, days=180, limit=10):
+    """旧名兼容：watcher._fulltext_section 仍在用。"""
+    return cninfo_fulltext_search(q, days=days, limit=limit)
+

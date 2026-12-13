@@ -433,7 +433,7 @@ def _fulltext_section(rules, st):
     if not cfg:
         return out
     try:
-        from .websearch import cninfo_fulltext  # 延迟导入
+        from .websearch import cninfo_fulltext_search  # 延迟导入
     except Exception:
         return out
 
@@ -444,7 +444,7 @@ def _fulltext_section(rules, st):
 
     for kw in (cfg.get("keywords") or []):
         try:
-            rows = cninfo_fulltext(kw, days=days, limit=limit) or []
+            rows = cninfo_fulltext_search(kw, days=days, limit=limit) or []
         except Exception:
             continue
         for r in rows:
