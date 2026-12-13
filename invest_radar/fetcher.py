@@ -971,8 +971,10 @@ def build_metrics(quote, kline=None):
             if hi > 0 and lo > 0:
                 m["high_1y"], m["low_1y"] = round(hi, 2), round(lo, 2)
                 if price and hi > lo:
-                    pos = (price - lo) / (hi - lo) * 100
-                    m["position"] = round(max(0.0, min(100.0, pos)), 1)
+                    # 全项目约定 position 为 0~1 小数（config.ALERT 阈值 0.90/0.10，
+                    # analyzer / prompts 显示时才 *100）。此处绝不能返回 0~100。
+                    pos = (price - lo) / (hi - lo)
+                    m["position"] = round(max(0.0, min(1.0, pos)), 4)
     except Exception as e:
         _log(f"build_metrics 指标计算失败: {e}")
     return m
