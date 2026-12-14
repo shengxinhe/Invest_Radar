@@ -40,7 +40,6 @@ function updateGlider() {
   const el = btns.value?.[i];
   const nav = glider.value?.parentElement;
   if (!el || !nav) return;
-  // 胶囊相对 nav 定位（nav 有 6px padding，item 内有独立空间）
   gl.value = { x: el.offsetLeft, w: el.offsetWidth };
 }
 
@@ -67,8 +66,9 @@ watch(() => props.modelValue, () => nextTick(updateGlider));
   -webkit-backdrop-filter:blur(24px) saturate(180%);
   backdrop-filter:blur(24px) saturate(180%);
   border:1px solid var(--glass-border);
-  box-shadow:0 10px 40px rgba(0,0,0,.55), var(--glass-hi);
+  box-shadow:0 10px 40px rgba(15,23,42,.14), var(--glass-hi);
   overflow:visible; z-index:100;
+  transition:background .3s var(--ease-out), border-color .3s var(--ease-out), box-shadow .3s var(--ease-out);
 }
 .glass-nav::before{
   content:""; position:absolute; inset:0; border-radius:inherit;
@@ -78,18 +78,18 @@ watch(() => props.modelValue, () => nextTick(updateGlider));
 .nav-item{
   flex:1; display:flex; flex-direction:column; align-items:center; gap:2px;
   font-size:10px; color:var(--text-2); background:none; border:0;
-  position:relative; z-index:2; transition:color .25s;
+  position:relative; z-index:2; transition:color .25s var(--ease-out);
   height:100%; justify-content:center;
 }
-.nav-item.active{ color:#fff; }
+.nav-item.active{ color:var(--accent); }
 .nav-item.active svg{ filter:drop-shadow(0 0 6px var(--accent)); }
 .nav-glider{
   position:absolute; top:6px; bottom:6px; left:0; height:auto;
   border-radius:26px;
-  background:linear-gradient(180deg,rgba(94,234,212,.28),rgba(94,234,212,.10));
-  border:1px solid rgba(94,234,212,.35);
-  box-shadow:0 0 20px rgba(94,234,212,.25), inset 0 1px 0 rgba(255,255,255,.35);
-  transition:transform .4s cubic-bezier(.34,1.56,.64,1), width .4s;
+  background:var(--accent-dim);
+  border:1px solid var(--accent-border);
+  box-shadow:0 0 20px var(--accent-dim), inset 0 1px 0 var(--glass-hi);
+  transition:transform .4s cubic-bezier(.34,1.56,.64,1), width .4s var(--ease-out), background .3s var(--ease-out), border-color .3s var(--ease-out);
   z-index:1;
 }
 </style>

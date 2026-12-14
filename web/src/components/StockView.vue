@@ -116,7 +116,7 @@
 
       <!-- 1. K线技术分析 -->
       <div v-if="mainMode === 'kline'" class="card card-static" style="padding:14px">
-        <div ref="klineWrapRef" class="kline-light-wrap">
+        <div ref="klineWrapRef" class="kline-theme-wrap">
           <KLinePanel :code="code" />
         </div>
       </div>
@@ -264,7 +264,7 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted, nextTick } from "vue";
+import { ref, computed, onMounted, onBeforeUnmount, nextTick } from "vue";
 import { API_BASE } from "../env.js";
 import { api, pctCls, fmtPct, fmtShares, levelDot } from "../api.js";
 import { postSSE } from "../sse.js";
@@ -289,34 +289,72 @@ const segIndex = computed(() => Math.max(0, segOptions.findIndex((s) => s.key ==
 function selectSeg(k) {
   mainMode.value = k;
   if (k === "ai" && !thesisHistory.value.length) loadThesisHistory();
-  if (k === "kline") nextTick(applyLightKlineTheme);
+  if (k === "kline") nextTick(applyKlineTheme);
 }
 
+/* ---------- K 线主题：对齐三主题自适应 token（红涨绿跌） ---------- */
 const klineWrapRef = ref(null);
-function applyLightKlineTheme() {
-  // 显式配置 klinecharts 纯净亮色主题
+let themeObserver = null;
+
+function readToken(name, fallback) {
+  try {
+    const v = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+    return v || fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function applyKlineTheme() {
   const el = klineWrapRef.value?.querySelector("[_klinecharts_id], canvas")?.parentElement;
   const chart = el?.__klinecharts__ || window.__klineChartInstance;
-  if (chart && typeof chart.setStyles === "function") {
-    chart.setStyles({
-      grid: {
-        horizontal: { color: "#F1F5F9" },
-        vertical: { color: "#F1F5F9" },
+  if (!chart || typeof chart.setStyles !== "function") return;
+
+  const up = readToken("--up", "#DC2626");
+  const down = readToken("--down", "#059669");
+  const grid = readToken("--border-color", "rgba(15, 23, 42, 0.07)");
+  const axis = readToken("--text-secondary", "#64748B");
+  const text = readToken("--text-primary", "#0F172A");
+
+  chart.setStyles({
+    grid: {
+      horizontal: { color: grid },
+      vertical: { color: grid },
+    },
+    candle: {
+      bar: {
+        upColor: up,
+        downColor: down,
+        upBorderColor: up,
+        downBorderColor: down,
+        upWickColor: up,
+        downWickColor: down,
       },
-      candle: {
-        bar: {
-          upColor: "#DC2626",
-          downColor: "#059669",
-          upBorderColor: "#DC2626",
-          downBorderColor: "#059669",
-          upWickColor: "#DC2626",
-          downWickColor: "#059669",
+      priceMark: {
+        last: {
+          upColor: up,
+          downColor: down,
+          noChangeColor: axis,
         },
       },
-      xAxis: { tickText: { color: "#64748B" } },
-      yAxis: { tickText: { color: "#64748B" } },
-    });
-  }
+      tooltip: {
+        text: { color: text },
+      },
+    },
+    xAxis: { tickText: { color: axis } },
+    yAxis: { tickText: { color: axis } },
+  });
+}
+
+function watchTheme() {
+  if (themeObserver) return;
+  themeObserver = new MutationObserver(() => {
+    if (mainMode.value === "kline") applyKlineTheme();
+  });
+  themeObserver.observe(document.documentElement, {
+    attributes: true,
+    attributeFilter: ["data-theme"],
+  });
 }
 
 const curTab = ref("overview");
@@ -411,24 +449,25 @@ const emptyText = computed(() => ({
   report: "暂无机构研报",
 }[curTab.value] || "暂无数据"));
 
+/* ---------- 计数：直接复用 /api/stock/{code} 的 entries_count ---------- */
+function applyCountsFromInfo() {
+  const ec = info.value?.entries_count;
+  if (!ec || typeof ec !== "object") return;
+  counts.value = {
+    notice: Number(ec.notice) || 0,
+    news: Number(ec.news) || 0,
+    report: Number(ec.report) || 0,
+    qa: Number(ec.qa) || 0,
+  };
+}
+
 async function load() {
   loading.value = true;
   try { info.value = await api.stock(props.code); }
   catch { info.value = { name: props.code, quote: null }; }
   finally { loading.value = false; }
-  loadCounts();
-  nextTick(applyLightKlineTheme);
-}
-
-async function loadCounts() {
-  const out = {};
-  for (const t of ["notice", "news", "report", "qa"]) {
-    try {
-      const r = await api.entries(props.code, t, t === "report" ? 3650 : 30);
-      out[t] = r.length;
-    } catch { out[t] = 0; }
-  }
-  counts.value = out;
+  applyCountsFromInfo();
+  nextTick(applyKlineTheme);
 }
 
 async function switchTab(k) {
@@ -529,7 +568,17 @@ async function removeWatch() {
   } catch (e) { alert("失败: " + e.message); }
 }
 
-onMounted(load);
+onMounted(() => {
+  watchTheme();
+  load();
+});
+
+onBeforeUnmount(() => {
+  if (themeObserver) {
+    themeObserver.disconnect();
+    themeObserver = null;
+  }
+});
 </script>
 
 <style scoped>
@@ -625,8 +674,8 @@ onMounted(load);
 }
 .seg-btn.active { color: #FFFFFF; }
 
-.kline-light-wrap {
-  background: #FFFFFF;
+.kline-theme-wrap {
+  background: var(--bg-surface);
   border-radius: 10px;
   overflow: hidden;
 }

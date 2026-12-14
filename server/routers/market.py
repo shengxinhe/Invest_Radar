@@ -429,10 +429,12 @@ def api_market_overview():
         except Exception as e:
             err = str(e)[:80]
 
-    # 关注池涨跌
+    # 关注池涨跌（批量取最新行情，消除逐只查询）
+    watch_list = store.list_watch()
+    quotes_map = store.latest_quotes_map([w["code"] for w in watch_list])
     up = down = flat = 0
-    for w in store.list_watch():
-        q = store.latest_quote(w["code"])
+    for w in watch_list:
+        q = quotes_map.get(w["code"])
         if not q or q.get("pct") is None:
             continue
         if q["pct"] > 0:

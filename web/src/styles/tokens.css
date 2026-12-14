@@ -22,9 +22,16 @@
   --accent-border: rgba(37, 99, 235, 0.22);
   --up: #DC2626;
   --up-bg: #FEF2F2;
+  --up-border: rgba(220, 38, 38, 0.28);
+  --up-soft: rgba(220, 38, 38, 0.10);
   --down: #059669;
   --down-bg: #ECFDF5;
+  --down-border: rgba(5, 150, 105, 0.28);
+  --down-soft: rgba(5, 150, 105, 0.10);
   --flat: #64748B;
+  --flat-bg: #F1F5F9;
+  --flat-border: rgba(100, 116, 139, 0.28);
+  --flat-soft: rgba(100, 116, 139, 0.10);
 
   /* 阴影与缓动 */
   --shadow-card: 0 1px 3px rgba(15, 23, 42, 0.04), 0 1px 2px rgba(15, 23, 42, 0.02);
@@ -52,6 +59,7 @@
   /* A股渐变 */
   --up-grad: linear-gradient(180deg, #EF4444, #DC2626);
   --down-grad: linear-gradient(180deg, #10B981, #059669);
+  --flat-grad: linear-gradient(180deg, #94A3B8, #64748B);
 
   /* 状态色 */
   --risk: #DC2626;
@@ -114,9 +122,16 @@ html[data-theme="dark"] {
   --accent-border: rgba(56, 189, 248, 0.32);
   --up: #F87171;
   --up-bg: rgba(248, 113, 113, 0.14);
+  --up-border: rgba(248, 113, 113, 0.42);
+  --up-soft: rgba(248, 113, 113, 0.20);
   --down: #34D399;
   --down-bg: rgba(52, 211, 153, 0.14);
+  --down-border: rgba(52, 211, 153, 0.42);
+  --down-soft: rgba(52, 211, 153, 0.20);
   --flat: #94A3B8;
+  --flat-bg: rgba(148, 163, 184, 0.14);
+  --flat-border: rgba(148, 163, 184, 0.38);
+  --flat-soft: rgba(148, 163, 184, 0.20);
 
   --shadow-card: 0 2px 8px rgba(0, 0, 0, 0.35);
   --shadow-hover: 0 12px 28px -6px rgba(0, 0, 0, 0.55);
@@ -127,6 +142,10 @@ html[data-theme="dark"] {
   --glass-bg: rgba(19, 26, 38, 0.82);
   --glass-border: rgba(148, 163, 184, 0.14);
   --glass-hi: rgba(26, 35, 50, 0.92);
+
+  --up-grad: linear-gradient(180deg, #FCA5A5, #F87171);
+  --down-grad: linear-gradient(180deg, #6EE7B7, #34D399);
+  --flat-grad: linear-gradient(180deg, #CBD5E1, #94A3B8);
 }
 
 /* ---------- 暖调护眼主题 ---------- */
@@ -146,9 +165,16 @@ html[data-theme="paper"] {
   --accent-border: rgba(180, 83, 9, 0.26);
   --up: #C82829;
   --up-bg: rgba(200, 40, 41, 0.09);
+  --up-border: rgba(200, 40, 41, 0.34);
+  --up-soft: rgba(200, 40, 41, 0.14);
   --down: #15803D;
   --down-bg: rgba(21, 128, 61, 0.09);
+  --down-border: rgba(21, 128, 61, 0.34);
+  --down-soft: rgba(21, 128, 61, 0.14);
   --flat: #6E6150;
+  --flat-bg: rgba(110, 97, 80, 0.10);
+  --flat-border: rgba(110, 97, 80, 0.32);
+  --flat-soft: rgba(110, 97, 80, 0.14);
 
   --shadow-card: 0 1px 3px rgba(68, 55, 38, 0.06);
   --shadow-hover: 0 10px 24px -6px rgba(68, 55, 38, 0.12);
@@ -159,4 +185,8 @@ html[data-theme="paper"] {
   --glass-bg: rgba(252, 249, 242, 0.85);
   --glass-border: rgba(68, 55, 38, 0.1);
   --glass-hi: rgba(252, 249, 242, 0.94);
+
+  --up-grad: linear-gradient(180deg, #E05252, #C82829);
+  --down-grad: linear-gradient(180deg, #22A05A, #15803D);
+  --flat-grad: linear-gradient(180deg, #8C7F6C, #6E6150);
 }

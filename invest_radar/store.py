@@ -539,19 +539,26 @@ def bulk_upsert_entries(items):
     items: list of dict(code,type,source_id,title,url,published_at,content,level)
     返回 (新增数, 总处理数)
     """
+    if not items:
+        return 0, 0
     c = conn()
-    new = 0
     t = now()
     rows = []
+    eids = []
     for it in items:
         eid = make_entry_id(it["code"], it["type"], it["source_id"])
-        exist = c.execute("SELECT 1 FROM entry WHERE id=?", (eid,)).fetchone()
-        if exist is None:
-            new += 1
+        eids.append(eid)
         rows.append((eid, it["code"], it["type"], it.get("source_id", ""),
                      it.get("title", ""), it.get("url", ""),
                      it.get("published_at") or t, it.get("content", ""),
                      it.get("level", "neutral"), t))
+    existing = set()
+    for i in range(0, len(eids), 200):
+        chunk = eids[i:i + 200]
+        qs = ",".join("?" * len(chunk))
+        for r in c.execute(f"SELECT id FROM entry WHERE id IN ({qs})", chunk).fetchall():
+            existing.add(r[0])
+    new = sum(1 for eid in set(eids) if eid not in existing)
     c.executemany("""
         INSERT INTO entry(id,code,type,source_id,title,url,published_at,content,level,created_at)
         VALUES(?,?,?,?,?,?,?,?,?,?)
@@ -562,6 +569,14 @@ def bulk_upsert_entries(items):
     """, rows)
     c.commit()
     return new, len(rows)
+
+
+def count_entries_by_type(code):
+    """单条 GROUP BY 统计指定股票各类型条目数。"""
+    rows = conn().execute(
+        "SELECT type, COUNT(*) AS cnt FROM entry WHERE code=? GROUP BY type",
+        (code,)).fetchall()
+    return {r["type"]: r["cnt"] for r in rows}
 
 
 def list_entries(code, type_=None, days=30, level=None, limit=200):
@@ -1088,6 +1103,42 @@ def latest_quote(code):
             "open": r["open"], "high": r["high"], "low": r["low"],
             "prev_close": r["prev_close"], "amount_wan": r["amount_wan"],
             "turnover_pct": r["turnover_pct"], "amplitude_pct": r["amplitude_pct"]}
+
+
+def latest_quotes_map(codes=None):
+    """单条 SQL 批量获取各股票最新行情快照，返回 {code: quote_dict}。"""
+    c = conn()
+    if codes is not None:
+        if not codes:
+            return {}
+        qs = ",".join("?" * len(codes))
+        sql = f"""
+            SELECT q.* FROM quote q
+            INNER JOIN (
+                SELECT code, MAX(ts) AS max_ts FROM quote
+                WHERE code IN ({qs}) GROUP BY code
+            ) m ON q.code = m.code AND q.ts = m.max_ts
+        """
+        rows = c.execute(sql, list(codes)).fetchall()
+    else:
+        sql = """
+            SELECT q.* FROM quote q
+            INNER JOIN (
+                SELECT code, MAX(ts) AS max_ts FROM quote GROUP BY code
+            ) m ON q.code = m.code AND q.ts = m.max_ts
+        """
+        rows = c.execute(sql).fetchall()
+    return {
+        r["code"]: {
+            "code": r["code"], "ts": r["ts"], "price": r["price"], "pct": r["pct"],
+            "vol_ratio": r["volume_ratio"], "pe": r["pe"], "pb": r["pb"],
+            "mcap": r["mcap"],
+            "open": r["open"], "high": r["high"], "low": r["low"],
+            "prev_close": r["prev_close"], "amount_wan": r["amount_wan"],
+            "turnover_pct": r["turnover_pct"], "amplitude_pct": r["amplitude_pct"],
+        }
+        for r in rows
+    }
 
 
 def prune_quotes(days=30):

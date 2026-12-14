@@ -25,9 +25,10 @@ def fail(msg, code=400):
 @router.get("/api/watch")
 def api_watch():
     items = store.list_watch()
-    # 补最新行情
+    # 补最新行情（批量查询，避免 N+1）
+    quotes = store.latest_quotes_map([it["code"] for it in items])
     for it in items:
-        q = store.latest_quote(it["code"])
+        q = quotes.get(it["code"])
         if q:
             it["price"] = q["price"]
             it["pct"] = q["pct"]

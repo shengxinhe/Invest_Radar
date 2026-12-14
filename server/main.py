@@ -17,6 +17,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from invest_radar import config, store
 from invest_radar.universe import update_universe
 from server import quotes
+from server.llm import client as llm_client
 from server.routers import ai, market, system, watch
 
 WEB_DIR = config.ROOT / "web_build"
@@ -37,6 +38,7 @@ async def lifespan(app):
     app.state.universe_task = asyncio.create_task(_warm_universe())
     yield
     await quotes.stop()
+    await llm_client.close_http_client()
 
 
 app = FastAPI(title="投资雷达", version="2.0.0", lifespan=lifespan)

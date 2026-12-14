@@ -27,20 +27,12 @@ def _norm_date(v):
         return ""
     if isinstance(v, datetime):
         return v.strftime("%Y-%m-%d %H:%M:%S")
-    s = str(v).strip()
-    if not s:
-        return ""
-    s = s.replace("T", " ").replace("/", "-")
-    return s
+    return str(v).strip().replace("T", " ").replace("/", "-")
 
 
 def _extract_code(q):
-    if not q:
-        return None
-    m = re.search(r"\b(\d{6})\b", str(q))
-    if m:
-        return m.group(1)
-    return None
+    m = re.search(r"\b(\d{6})\b", str(q or ""))
+    return m.group(1) if m else None
 
 
 def _lookup_sec_name(code):
@@ -51,12 +43,9 @@ def _lookup_sec_name(code):
         for attr in ("get_sec_name", "lookup_sec_name", "get_name_by_code"):
             fn = getattr(store, attr, None)
             if callable(fn):
-                try:
-                    name = fn(code)
-                    if name:
-                        return str(name)
-                except Exception as e:
-                    _safe_log(f"[websearch] store.{attr} failed: {e}")
+                name = fn(code)
+                if name:
+                    return str(name)
         data = getattr(store, "SEC_NAME_MAP", None) or getattr(store, "sec_name_map", None)
         if isinstance(data, dict) and code in data:
             return str(data[code])
@@ -68,17 +57,12 @@ def _lookup_sec_name(code):
 def _match_keyword(text, q):
     if not text or not q:
         return False
-    t = str(text)
-    qs = str(q).strip()
+    t, qs = str(text), str(q).strip()
     if not qs:
         return False
     if qs in t:
         return True
-    for token in re.split(r"[\s,，;；/|]+", qs):
-        token = token.strip()
-        if token and token in t:
-            return True
-    return False
+    return any(tok.strip() and tok.strip() in t for tok in re.split(r"[\s,，;；/|]+", qs))
 
 
 def _to_item(source, title, date, sec_name, url, snippet):
@@ -104,16 +88,14 @@ def _news_item_to_item(it, source, default_name=""):
 def _within_days(date_str, days):
     if not date_str:
         return True
-    try:
-        s = str(date_str).strip().replace("/", "-").replace("T", " ")
-        for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%d", "%Y%m%d%H%M%S", "%Y%m%d"):
-            try:
-                dt = datetime.strptime(s[:len(fmt) + 2].strip(), fmt)
-                return dt >= datetime.now() - timedelta(days=days)
-            except Exception:
-                continue
-    except Exception as e:
-        _safe_log(f"[websearch] _within_days parse failed: {e}")
+    s = _norm_date(date_str)
+    cutoff = datetime.now() - timedelta(days=days)
+    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%d", "%Y%m%d%H%M%S", "%Y%m%d"):
+        try:
+            dt = datetime.strptime(s[:len(fmt) + 2].strip(), fmt)
+            return dt >= cutoff
+        except Exception:
+            continue
     return True
 
 

@@ -323,7 +323,7 @@ def _fetch_em_news_column(column, page_size=50):
     return items
 
 
-def getNewsByColumns(columns=("345", "347"), page_size=50):
+def getNewsByColumns(columns=("345",), page_size=50):
     """抓取多个栏目快讯，按 code 去重，时间倒序。"""
     all_items = []
     seen = set()
@@ -345,7 +345,7 @@ def getNewsByColumns(columns=("345", "347"), page_size=50):
 
 def get_market_news(size=30):
     try:
-        return getNewsByColumns(columns=("345", "347"), page_size=size)[:size]
+        return getNewsByColumns(columns=("345",), page_size=size)[:size]
     except Exception as e:
         _log(f"get_market_news 失败: {e}")
         return []
@@ -548,7 +548,7 @@ def get_news(code, days=None, name=None):
 
     market_news = []
     try:
-        market_news = getNewsByColumns(columns=("345", "347"), page_size=50)
+        market_news = getNewsByColumns(columns=("345",), page_size=50)
     except Exception as e:
         _log(f"get_news 市场快讯抓取失败: {e}")
 
@@ -847,6 +847,53 @@ def get_quote(code):
         return {}
 
 
+def get_quotes_batch(codes):
+    """腾讯批量行情：每批最多 60 只合并请求，返回 {code: quote_dict}。"""
+    if not codes:
+        return {}
+    result = {}
+    clean_codes = [str(c).strip() for c in codes if str(c).strip()]
+    for i in range(0, len(clean_codes), 60):
+        chunk = clean_codes[i:i + 60]
+        sym_map = {f"{_market_prefix_lower(c)}{c}": c for c in chunk}
+        url = "https://qt.gtimg.cn/q=" + ",".join(sym_map.keys())
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": UA})
+            raw = urllib.request.urlopen(req, timeout=10).read().decode("gbk", errors="ignore")
+            for line in raw.split(";"):
+                line = line.strip()
+                if not line or "=" not in line:
+                    continue
+                key, _, val = line.partition("=")
+                sym = key.replace("v_", "").strip()
+                code = sym_map.get(sym)
+                if not code:
+                    continue
+                vals = val.strip().strip('"').split("~")
+                if len(vals) < 53:
+                    continue
+
+                def f(idx):
+                    try:
+                        return float(vals[idx]) if vals[idx] else 0.0
+                    except (ValueError, IndexError):
+                        return 0.0
+
+                result[code] = {
+                    "code": code, "name": vals[1], "price": f(3), "prev_close": f(4),
+                    "open": f(5), "volume": f(6), "change_amt": f(31), "change": f(31),
+                    "pct": f(32), "change_pct": f(32), "high": f(33), "low": f(34),
+                    "amount_wan": f(37), "turnover_pct": f(38), "pe_ttm": f(39),
+                    "amplitude_pct": f(43), "mcap_yi": f(44), "float_mcap_yi": f(45),
+                    "pb": f(46), "limit_up": f(47), "limit_down": f(48),
+                    "vol_ratio": f(49), "pe_static": f(52),
+                    "time": _norm_time(vals[30] or ""), "source": "tencent",
+                }
+        except Exception as e:
+            _log(f"get_quotes_batch 失败: {e}")
+    return result
+
+
 # ---------------- 数据源探测 ----------------
 
 def probe_sources(sample_code="600500"):
@@ -889,7 +936,7 @@ def probe_sources(sample_code="600500"):
         return get_interactive("000001")
 
     tasks = [
-        ("东财快讯", lambda: getNewsByColumns(columns=("345", "347"), page_size=10)),
+        ("东财快讯", lambda: getNewsByColumns(columns=("345",), page_size=10)),
         ("东财F10个股新闻", lambda: _fetch_f10_news(code)),
         ("巨潮公告", lambda: get_notices(code, days=7)),
         ("巨潮互动易", _probe_cninfo_irm),

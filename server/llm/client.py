@@ -2,6 +2,7 @@
 """
 M2 · DeepSeek 客户端（异步版）
 - httpx.AsyncClient：不阻塞 FastAPI 事件循环
+- 模块级复用连接池（懒加载），降低 TTFT
 - 并发限制（信号量）、超时、取消、错误分类、token 统计
 - Key 只从服务端 .env 读取
 """
@@ -54,6 +55,51 @@ def _sem_for(key: str) -> asyncio.Semaphore:
         s = asyncio.Semaphore(_PER_KEY_CONCURRENCY)
         _sems[k] = s
     return s
+
+
+# ---------------- 全局连接池（懒加载复用） ----------------
+
+_http_client: httpx.AsyncClient | None = None
+_http_client_lock: asyncio.Lock | None = None
+
+
+def _get_lock() -> asyncio.Lock:
+    global _http_client_lock
+    if _http_client_lock is None:
+        _http_client_lock = asyncio.Lock()
+    return _http_client_lock
+
+
+def get_http_client() -> httpx.AsyncClient:
+    """
+    获取模块级复用的 httpx.AsyncClient（懒加载）。
+    连接池复用可显著降低每次请求的建连开销与首字延迟（TTFT）。
+    注意：httpx.AsyncClient 的 timeout 在单次请求时通过参数覆盖，
+    这里设置一个宽松的默认值，避免默认 5s 过短。
+    """
+    global _http_client
+    if _http_client is None or _http_client.is_closed:
+        _http_client = httpx.AsyncClient(
+            timeout=httpx.Timeout(180.0, connect=10.0),
+            limits=httpx.Limits(
+                max_connections=100,
+                max_keepalive_connections=20,
+                keepalive_expiry=30.0,
+            ),
+        )
+    return _http_client
+
+
+async def close_http_client() -> None:
+    """优雅关闭全局连接池，供 FastAPI lifespan 关闭时调用。"""
+    global _http_client
+    client = _http_client
+    _http_client = None
+    if client is not None and not client.is_closed:
+        try:
+            await client.aclose()
+        except Exception as e:
+            log.warning("close_http_client failed: %s", e)
 
 
 # 用量统计（进程内累计）
@@ -133,10 +179,11 @@ async def chat(messages, model=None, temperature=0.3, max_tokens=800,
             "temperature": temperature, "max_tokens": max_tokens, "stream": False}
     async with _sem_for(key):
         try:
-            async with httpx.AsyncClient(timeout=timeout) as client:
-                r = await client.post(url, json=body, headers=_headers(key))
-                r.raise_for_status()
-                d = r.json()
+            client = get_http_client()
+            r = await client.post(url, json=body, headers=_headers(key),
+                                  timeout=timeout)
+            r.raise_for_status()
+            d = r.json()
         except Exception as e:
             _usage["errors"] += 1
             err = _classify(e)
@@ -164,48 +211,49 @@ async def chat_stream(messages, model=None, temperature=0.3, max_tokens=800,
 
     async with _sem_for(key):
         try:
-            async with httpx.AsyncClient(timeout=timeout) as client:
-                async with client.stream("POST", url, json=body,
-                                         headers=_headers(key)) as r:
-                    if r.status_code != 200:
-                        raw = (await r.aread()).decode("utf-8", "replace")[:200]
-                        _usage["errors"] += 1
-                        if r.status_code in (401, 403):
-                            raise LLMError("auth", f"HTTP {r.status_code}")
-                        if r.status_code == 429:
-                            raise LLMError("rate", "HTTP 429 限流")
-                        raise LLMError("bad_response",
-                                       f"HTTP {r.status_code}: {raw}")
+            client = get_http_client()
+            async with client.stream("POST", url, json=body,
+                                     headers=_headers(key),
+                                     timeout=timeout) as r:
+                if r.status_code != 200:
+                    raw = (await r.aread()).decode("utf-8", "replace")[:200]
+                    _usage["errors"] += 1
+                    if r.status_code in (401, 403):
+                        raise LLMError("auth", f"HTTP {r.status_code}")
+                    if r.status_code == 429:
+                        raise LLMError("rate", "HTTP 429 限流")
+                    raise LLMError("bad_response",
+                                   f"HTTP {r.status_code}: {raw}")
 
-                    buf = b""
-                    total_chars = 0
-                    async for chunk in r.aiter_bytes():
-                        buf += chunk
-                        while b"\n" in buf:
-                            line, buf = buf.split(b"\n", 1)
-                            s = line.decode("utf-8", "replace").strip()
-                            if not s.startswith("data:"):
-                                continue
-                            payload = s[5:].strip()
-                            if payload == "[DONE]":
-                                _usage["calls"] += 1
-                                # 粗估 token（深层统计需 provider usage）
-                                est = max(1, total_chars // 2)
-                                _usage["tokens"] += est
-                                if usage_out is not None:
-                                    usage_out["tokens"] = est
-                                return
-                            try:
-                                d = json.loads(payload)
-                                piece = (d["choices"][0].get("delta") or {}).get("content")
-                                if piece:
-                                    total_chars += len(piece)
-                                    yield piece
-                            except (json.JSONDecodeError, KeyError, IndexError):
-                                continue
-                    _usage["calls"] += 1
-                    if usage_out is not None:
-                        usage_out["tokens"] = max(1, total_chars // 2)
+                buf = b""
+                total_chars = 0
+                async for chunk in r.aiter_bytes():
+                    buf += chunk
+                    while b"\n" in buf:
+                        line, buf = buf.split(b"\n", 1)
+                        s = line.decode("utf-8", "replace").strip()
+                        if not s.startswith("data:"):
+                            continue
+                        payload = s[5:].strip()
+                        if payload == "[DONE]":
+                            _usage["calls"] += 1
+                            # 粗估 token（深层统计需 provider usage）
+                            est = max(1, total_chars // 2)
+                            _usage["tokens"] += est
+                            if usage_out is not None:
+                                usage_out["tokens"] = est
+                            return
+                        try:
+                            d = json.loads(payload)
+                            piece = (d["choices"][0].get("delta") or {}).get("content")
+                            if piece:
+                                total_chars += len(piece)
+                                yield piece
+                        except (json.JSONDecodeError, KeyError, IndexError):
+                            continue
+                _usage["calls"] += 1
+                if usage_out is not None:
+                    usage_out["tokens"] = max(1, total_chars // 2)
         except LLMError:
             raise
         except asyncio.CancelledError:

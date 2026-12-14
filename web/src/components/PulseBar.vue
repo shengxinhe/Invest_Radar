@@ -27,8 +27,10 @@ defineProps({
 .pulse-bar{
   display:flex;align-items:center;gap:10px;
   padding:10px 14px;margin-bottom:12px;
-  background:var(--card-bg);border:1px solid var(--card-border);
-  border-radius:14px;
+  background:var(--bg-surface);
+  border:1px solid var(--border-color);
+  border-radius:var(--r-card);
+  box-shadow:var(--shadow-card);
 }
 .pulse{
   width:8px;height:8px;border-radius:50%;flex-shrink:0;
@@ -42,13 +44,14 @@ defineProps({
   animation-duration:1s;
 }
 @keyframes breathe{50%{transform:scale(.6);opacity:.5}}
-.pulse-label{display:flex;align-items:center;gap:8px;font-size:12.5px;color:var(--text-2)}
+.pulse-label{display:flex;align-items:center;gap:8px;font-size:12.5px;color:var(--text-secondary)}
 .dots{display:inline-flex;gap:3px}
 .dots i{width:5px;height:5px;border-radius:50%;display:inline-block}
 .d-risk{background:var(--down);box-shadow:0 0 4px var(--down)}
 .d-good{background:var(--up);box-shadow:0 0 4px var(--up)}
 .count{margin-left:auto}
 .risk-n{color:var(--down);font-weight:500}
-.queued{font-size:11px;color:var(--accent);border:1px solid rgba(94,234,212,.35);
-  padding:1px 7px;border-radius:10px}
+.queued{font-size:11px;color:var(--accent);border:1px solid var(--accent-border);
+  background:var(--accent-dim);
+  padding:1px 7px;border-radius:var(--r-full)}
 </style>

@@ -12,6 +12,7 @@ M5 · 共享行情轮询器
   · 交易时段 5s / 非交易 60s
 """
 import asyncio
+import datetime
 import logging
 import secrets
 import time
@@ -37,8 +38,24 @@ MAX_SUBS = 128           # M8: 多用户，放宽订阅上限
 STATS = {"polls": 0, "pushes": 0, "errors": 0, "last_poll": 0, "last_error": ""}
 
 
+def _is_trading_time(now: datetime.datetime | None = None) -> bool:
+    """
+    是否处于 A 股交易时段（本地时间）。
+    交易时段：周一至周五 09:30-11:30、13:00-15:00。
+    节假日不单独判断（无交易日历时按工作日近似，非交易时段自动降频到 60s）。
+    """
+    try:
+        dt = now or datetime.datetime.now()
+        if dt.weekday() >= 5:          # 周六 / 周日
+            return False
+        hm = dt.hour * 60 + dt.minute
+        return (9 * 60 + 30 <= hm <= 11 * 60 + 30) or (13 * 60 <= hm <= 15 * 60)
+    except Exception:
+        return False
+
+
 def _interval() -> int:
-    return 5 if store._is_trading_time() else 60
+    return 5 if _is_trading_time() else 60
 
 
 def snapshot(codes=None) -> list[dict]:
@@ -125,16 +142,25 @@ async def _broadcast(payloads: list[dict]):
 
 
 async def _poll_once():
-    """抓一轮 wanted 里的票（串行，遵循抓取红线）"""
+    """抓一轮 wanted 里的票（批量拉取，遵循抓取红线）"""
     codes = list(_wanted) or store.all_watch_codes()
     if not codes:
         return
     changed = []
+    try:
+        quotes = await asyncio.to_thread(fetcher.get_quotes_batch, codes)
+    except Exception as e:
+        STATS["errors"] += 1
+        STATS["last_error"] = f"batch: {str(e)[:80]}"
+        log.warning("quote batch poll failed: %s", e)
+        quotes = {}
+    if not isinstance(quotes, dict):
+        quotes = {}
     for code in codes:
+        q = quotes.get(code)
+        if not q or not q.get("price"):
+            continue
         try:
-            q = await asyncio.to_thread(fetcher.get_quote, code)
-            if not q or not q.get("price"):
-                continue
             prev = _cache.get(code)
             payload = {
                 "code": code,
@@ -172,8 +198,7 @@ async def _loop():
     while True:
         try:
             await _poll_once()
-            import time as _t
-            now_ts = _t.time()
+            now_ts = time.time()
             # WAL checkpoint：每小时（防膨胀）
             if now_ts - last_wal > 3600:
                 try:
@@ -219,4 +244,4 @@ async def stop():
 
 def stats():
     return {**STATS, "subscribers": len(_subs), "cached": len(_cache),
-            "interval": _interval(), "trading": store._is_trading_time()}
+            "interval": _interval(), "trading": _is_trading_time()}

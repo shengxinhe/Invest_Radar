@@ -55,13 +55,16 @@ DEFAULT_RULES = {
 
 def _load_json(p, default):
     try:
-        return json.loads(Path(p).read_text(encoding="utf-8"))
+        data = json.loads(Path(p).read_text(encoding="utf-8"))
+        if isinstance(default, dict) and not isinstance(data, dict):
+            return dict(default)
+        return data
     except Exception:
-        return default
+        return dict(default) if isinstance(default, dict) else default
 
 
-def _save_json(p, obj):
-    Path(p).write_text(json.dumps(obj, ensure_ascii=False, indent=1), encoding="utf-8")
+def _save_json(p, obj, indent=1):
+    Path(p).write_text(json.dumps(obj, ensure_ascii=False, indent=indent), encoding="utf-8")
 
 
 # ---------------------------------------------------------------- 规则与状态
@@ -82,9 +85,7 @@ def _merge_rules(base, extra):
     out = dict(base)
     for k, v in (extra or {}).items():
         if isinstance(v, dict) and isinstance(out.get(k), dict):
-            merged = dict(out[k])
-            merged.update(v)
-            out[k] = merged
+            out[k] = {**out[k], **v}
         elif v is not None:
             out[k] = v
     return out
@@ -93,14 +94,8 @@ def _merge_rules(base, extra):
 def load_rules(code=None, path=None, **overrides):
     """默认规则 → data/monitor_<code>_rules.json → 指定 --rules 文件 → 显式覆盖。"""
     rules = default_rules()
-    sources = []
-    if code:
-        sources.append(_rules_path(code))
-    if path:
-        sources.append(Path(path))
+    sources = [s for s in (_rules_path(code) if code else None, Path(path) if path else None) if s and s.exists()]
     for src in sources:
-        if not Path(src).exists():
-            continue
         data = _load_json(src, {})
         if isinstance(data, dict):
             rules = _merge_rules(rules, data)
@@ -111,19 +106,13 @@ def load_rules(code=None, path=None, **overrides):
 
 
 def _load_state(path, default=None):
-    try:
-        data = json.loads(Path(path).read_text(encoding="utf-8"))
-        if isinstance(data, dict):
-            return data
-    except Exception:
-        pass
-    return dict(default or {})
+    return _load_json(path, dict(default or {}))
 
 
 def _save_state(path, st):
     try:
         st["seen_ids"] = (st.get("seen_ids") or [])[-300:]
-        Path(path).write_text(json.dumps(st, ensure_ascii=False), encoding="utf-8")
+        _save_json(path, st, indent=None)
     except Exception:
         pass
 
