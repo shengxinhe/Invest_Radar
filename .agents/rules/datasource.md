@@ -61,6 +61,9 @@ POST `ajax/userfeeds.do?typeCode=company&type=11&uid=` 解析问答 HTML。
 | 腾讯 `proxy.finance.qq.com/ifzqgtimg/appstock/news/info/search` | `type param error` / `limit param error` |
 | 财联社 `cls.cn` 旧 API | 站方迁 Next.js，全部 404 |
 | 华尔街见闻 `api-one.wallstcn.com` | 本机 SSL 握手失败 |
+| 财联社 `nodeapi/updateTelegraphList` / `v1/roll/get_roll_list` | 2026-12-21 实测 404 / 超时；电报页 `__NEXT_DATA__` 无数据，整源跳过 |
+| 雪球热帖接口（无 cookie） | 直接超时；必须先访问首页拿访客 cookie（`xq_a_token`，站方自动下发） |
+| 证监会 `https://www.csrc.gov.cn` | 超时；用 `http://` 可用 |
 
 ## 5. 请求纪律
 
@@ -69,6 +72,15 @@ POST `ajax/userfeeds.do?typeCode=company&type=11&uid=` 解析问答 HTML。
 - 腾讯 / 新浪 / 巨潮走 `sess_get` / `sess_post`（`trust_env=False`，国内源走代理会 SSL 断连）。
 - 东财 `np-listapi` 的 `column` 参数被忽略（345/347/350/353 返回同样内容），
   多栏目去重没有实际增益。
+- 扩源第二批（2026-12-21 实测）：华尔街见闻用新域名
+  `api-one-wscn.awtmt.com/apiv1/content/lives`；金十
+  `flash-api.jin10.com/get_flash_list` 需 `x-app-id` 头且必须过滤
+  `lock=true` 的 PLUS 锁定条目；东财涨停/炸板/跌停池
+  `push2ex.eastmoney.com/getTopic{,Z,ZB,DT}Pool` 走 em_get，`date=`最近交易日；
+  雪球热帖间隔 ≥5s 只取标题与计数；股吧解析 list 页内嵌 `article_list` JSON；
+  政策源间隔 ≥5s（国务院 `ZUIXINZHENGCE.json`、证监会 http 首页 c100028、
+  上交所/深交所新闻列表 HTML）。快讯跨源去重用标题指纹
+  （`fetcher.title_fingerprint`），不要改回 url 作 source_id。
 
 ## 6. 自检
 

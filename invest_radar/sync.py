@@ -100,20 +100,95 @@ def sync_news(code, news, stock=None, market=None):
 
 
 def sync_market(market):
-    """全市场快讯，存到 code='MARKET' 下，供全局页展示"""
+    """全市场快讯，存到 code='MARKET' 下，供全局页展示。
+    source_id 用标题指纹：东财/华尔街见闻/金十同题快讯跨源只存一条，
+    标题前缀标注来源（多源合并时列全部来源）。"""
     if not market:
         return 0, 0
-    items = [{
-        "code": "MARKET",
-        "type": "market",
-        "source_id": n.get("url") or n.get("title", ""),
-        "title": n.get("title", ""),
-        "url": n.get("url", ""),
-        "published_at": _ts_any(n.get("time")),
-        "content": n.get("summary", ""),
-        "level": "neutral",
-    } for n in market]
+    items = []
+    for n in fetcher.dedupe_flash(market):
+        srcs = n.get("sources") or ([n["source"]] if n.get("source") else [])
+        label = "/".join(srcs)
+        items.append({
+            "code": "MARKET",
+            "type": "market",
+            "source_id": n.get("fingerprint") or n.get("url") or n.get("title", ""),
+            "title": f"[{label}] {n.get('title', '')}" if label else n.get("title", ""),
+            "url": n.get("url", ""),
+            "published_at": _ts_any(n.get("time")),
+            "content": n.get("summary", ""),
+            "level": "neutral",
+        })
     return _upsert_and_mark("market:all", items)
+
+
+def sync_flash_backup():
+    """快讯冗余源（华尔街见闻+金十）入 Feed，与东财快讯指纹去重。
+    逐源回写健康；全失败标 failed 保留旧数据。返回新增数。"""
+    items, errors = fetcher.get_flash_backup()
+    for name in ("wscn_flash", "jin10_flash"):
+        if name in errors:
+            sources.record_result(name, False, errors[name])
+        else:
+            sources.record_result(name, True)
+    if not items:
+        store.mark_failed("market:backup", "; ".join(
+            f"{k}:{v}" for k, v in errors.items()) or "empty",
+            source="wscn_flash")
+        return 0
+    new, _ = sync_market(items)
+    store.mark_fetched("market:backup", source="wscn_flash")
+    return new
+
+
+def _policy_match_keywords(watch):
+    kws = [watch.get("name") or "", watch.get("industry") or ""]
+    kws += list(watch.get("keywords") or []) + list(watch.get("tags") or [])
+    return [k for k in dict.fromkeys(kws) if k and len(k) >= 2]
+
+
+def sync_policy(policy_items=None):
+    """政策源：关键词命中关注池（名称/行业/keywords/tags）的入个股 Feed
+    （type='event'，标题标注[政策·来源]）；返回 (policy_items, matched_new)。
+    policy_items 为 None 时自行抓取并回写健康。"""
+    if policy_items is None:
+        policy_items, errors = fetcher.get_policy_news()
+        for name in ("policy_gov", "policy_csrc", "policy_sse", "policy_szse"):
+            if name in errors:
+                sources.record_result(name, False, errors[name])
+            else:
+                sources.record_result(name, True)
+        if not policy_items:
+            store.mark_failed("policy:all", "; ".join(
+                f"{k}:{v}" for k, v in errors.items()) or "empty",
+                source="policy_gov")
+            return [], 0
+        store.mark_fetched("policy:all", source="policy_gov")
+    matched_new = 0
+    try:
+        watch_list = store.list_watch()
+    except Exception:
+        watch_list = []
+    for w in watch_list:
+        kws = _policy_match_keywords(w)
+        if not kws:
+            continue
+        hits = []
+        for it in policy_items:
+            hit = [k for k in kws if k in (it.get("title") or "")]
+            if hit:
+                hits.append({
+                    "code": w["code"], "type": "event",
+                    "source_id": f"policy:{it.get('fingerprint')}",
+                    "title": f"[政策·{it.get('source', '')}] {it.get('title', '')}",
+                    "url": it.get("url", ""),
+                    "published_at": _ts_any(it.get("time")),
+                    "content": f"命中关键词：{'、'.join(hit)}",
+                    "level": "neutral",
+                })
+        if hits:
+            matched_new += store.bulk_upsert_entries(hits)[0]
+    return policy_items, matched_new
 
 
 def sync_reports(code, reports):
@@ -238,6 +313,9 @@ def sync_market_context(force=False):
         ("overseas", "tencent_overseas", lambda: fetcher.get_overseas()),
         ("commodities", "sina_futures", lambda: fetcher.get_commodities()),
         ("macro_latest", "em_macro", lambda: fetcher.get_macro_latest()),
+        # 扩源第二批：短线情绪（涨停梯队/炸板率）+ 讨论热度
+        ("limit_pools", "em_limit_pool", lambda: fetcher.get_limit_pools()),
+        ("xueqiu_hot", "xueqiu_hot", lambda: fetcher.get_xueqiu_hot(10)),
     ]
     for field, src, fn in jobs:
         try:
@@ -252,9 +330,25 @@ def sync_market_context(force=False):
             stale.append(field)
             sources.record_result(src, False, e)
     ctx["macro_events"] = macro.upcoming_events(14)
+    # 扩源第二批副作用：快讯冗余入 Feed + 政策源（命中关注池入个股 Feed，
+    # 全量政策列表进上下文供晨报）；各自隔离，失败只标 stale 不拖垮上下文
+    try:
+        sync_flash_backup()
+    except Exception as e:
+        stale.append("flash_backup")
+        _ = e
+    try:
+        policy_items, _matched = sync_policy()
+        if policy_items:
+            ctx["policy"] = policy_items[:15]
+        else:
+            stale.append("policy")
+    except Exception:
+        stale.append("policy")
     ctx["stale_fields"] = stale
     ctx["ts"] = store.now()
-    if stale and len(stale) == len(jobs):
+    job_stale = [f for f in stale if f in {j[0] for j in jobs}]
+    if job_stale and len(job_stale) == len(jobs):
         store.mark_failed(_MARKET_CTX_KEY, "all market context sources empty",
                           source="em_northbound")
         if cached:

@@ -189,3 +189,23 @@ def ensure_defaults():
              lambda: fetcher.get_overseas(), "批量合并请求")
     register("sina_futures", "新浪商品期货",
              lambda: fetcher.get_futures("AU0"), "直连")
+    # ---- 扩源第二批（2026-12-21 实测）----
+    register("wscn_flash", "华尔街见闻快讯",
+             lambda: fetcher.get_wscn_flash(5), "直连；同源间隔 ≥3s")
+    register("jin10_flash", "金十快讯",
+             lambda: fetcher.get_jin10_flash(), "直连；同源间隔 ≥3s；锁定条目过滤")
+    register("em_limit_pool", "东财涨停/炸板/跌停池",
+             lambda: fetcher.get_limit_pools(), em_rl)
+    register("xueqiu_hot", "雪球热帖",
+             lambda: fetcher.get_xueqiu_hot(5),
+             "访客 cookie；同源间隔 ≥5s；只取标题与热度")
+    register("em_guba", "东财股吧热帖",
+             lambda: fetcher.get_guba_hot("600519", limit=5), em_rl)
+    register("policy_gov", "国务院最新政策",
+             lambda: fetcher.get_gov_policy(5), "直连；政策源间隔 ≥5s")
+    register("policy_csrc", "证监会新闻",
+             lambda: fetcher.get_csrc_news(5), "http 直连（https 超时）；间隔 ≥5s")
+    register("policy_sse", "上交所新闻",
+             lambda: fetcher.get_sse_news(5), "直连；政策源间隔 ≥5s")
+    register("policy_szse", "深交所新闻",
+             lambda: fetcher.get_szse_news(5), "直连；政策源间隔 ≥5s")

@@ -210,8 +210,11 @@ def api_extras(code: str):
         "earnings": _safe(lambda: fetcher.get_earnings_forecast(code)),
         "dividend": _safe(lambda: fetcher.get_dividend(code)),
         "hot_rank": _safe(lambda: [fetcher.get_hot_rank_of(code)]),
+        "guba_hot": _safe(lambda: fetcher.get_guba_hot(code, limit=10)),
     }
     data["hot_rank"] = [x for x in data["hot_rank"] if x]
+    sources.record_result("em_guba", bool(data["guba_hot"]),
+                          "" if data["guba_hot"] else "empty")
     err = "empty extras"
     if not data or not any(data.values()):
         # 降级：上游失败/全空 → 回退旧缓存并标 failed，不覆盖 fetched_at
@@ -230,6 +233,7 @@ def api_extras(code: str):
         return ok({"holders": [], "margin": [], "lockup": [], "lhb": [],
                    "block_trade": [], "org_survey": [], "holder_change": [],
                    "earnings": [], "dividend": [], "hot_rank": [],
+                   "guba_hot": [],
                    "stale": True, "error": str(err)[:200]})
     store.mark_fetched(key, source="em_news")
     sources.record_result("em_news", True)

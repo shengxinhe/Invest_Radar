@@ -13,8 +13,11 @@
      F10 会混入 ETF/行业噪声（实测宁德时代首条是"主动ETF"）。
   4. 已死接口别复活：东财 search-api-web（只剩 passportWeb）、同花顺 push/stock
      （不按 code 过滤，返回全站流）、腾讯 news/info/search（type/limit 均 param error）、
-     财联社 cls.cn（迁 Next.js，旧 API 404）。
+     财联社 cls.cn（迁 Next.js，nodeapi 404 / roll 超时 / 电报页无数据，整源跳过）、
+     华尔街见闻旧域名 api-one.wallstcn.com（SSL 失败，用 api-one-wscn.awtmt.com）。
   5. 东财一律走 em_get（串行 + 间隔 + 抖动）；腾讯/新浪/巨潮走 sess_get/sess_post。
+  6. 雪球无访客 cookie 必超时：先访问首页拿访客 cookie 再调热帖接口，间隔 ≥5s；
+     金十 PLUS 锁定条目（lock=true）必须过滤，不抓付费内容；证监会 https 超时用 http。
 """
 import os
 import re
@@ -1535,3 +1538,441 @@ def get_commodities(symbols=None):
         if res:
             out[sym] = res
     return out
+
+
+# ============================================================
+# 扩源第二批（2026-12-21 实测）：快讯冗余 / 涨停梯队 / 讨论热度 / 政策源
+# 实测结论：
+# - 华尔街见闻 api-one-wscn.awtmt.com/apiv1/content/lives 可用（旧域名
+#   api-one.wallstcn.com SSL 握手失败，勿用旧域名）。
+# - 金十 flash-api.jin10.com/get_flash_list 可用，需 x-app-id 头；
+#   约 1/3 条目为 PLUS 锁定（lock=true、正文空），必须过滤，不抓付费内容。
+# - 财联社：nodeapi/updateTelegraphList 已 404、v1/roll 超时、电报页
+#   __NEXT_DATA__ 无数据——整源跳过，勿再试旧路径。
+# - 东财涨停/炸板/跌停池 push2ex.eastmoney.com/getTopic{,Z,ZB,DT}Pool 可用，
+#   走 em_get 串行限流；date=最近交易日。
+# - 雪球热帖：无 cookie 超时；先访问首页拿访客 cookie（xq_a_token，
+#   站方自动下发、非登录态）后 statuses/hot/listV2.json 可用。严格限流。
+# - 东财股吧 list 页内嵌 var article_list JSON 可解析（标题+点击/评论数）。
+# - 政策源：国务院 ZUIXINZHENGCE.json、上交所/深交所新闻列表 HTML、
+#   证监会首页 c100028 链接均可抓（证监会 https 超时、http 可用）。
+# ============================================================
+
+import hashlib as _hashlib
+
+_THROTTLE_LOCK = threading.Lock()
+_THROTTLE_LAST = {}
+
+
+def _throttle(name, min_interval):
+    """非东财源的最小请求间隔（串行化同源请求，防反爬）。"""
+    with _THROTTLE_LOCK:
+        wait = min_interval - (time.time() - _THROTTLE_LAST.get(name, 0.0))
+        if wait > 0:
+            time.sleep(wait + random.uniform(0.1, 0.3))
+        _THROTTLE_LAST[name] = time.time()
+
+
+def title_fingerprint(title):
+    """标题指纹：去标点/空白/【】前缀后 sha1 前 16 位，跨源同题去重用。"""
+    s = _strip_html(title or "")
+    s = re.sub(r"^【[^】]{1,12}】", "", s)
+    s = re.sub(r"[\s\W_]+", "", s, flags=re.UNICODE).lower()
+    return _hashlib.sha1(s.encode("utf-8")).hexdigest()[:16] if s else ""
+
+
+def dedupe_flash(items):
+    """快讯跨源去重：同指纹只留第一条，sources 合并标注。"""
+    seen = {}
+    out = []
+    for it in items or []:
+        fp = it.get("fingerprint") or title_fingerprint(it.get("title"))
+        if not fp:
+            continue
+        if fp in seen:
+            src = it.get("source") or ""
+            if src and src not in seen[fp]["sources"]:
+                seen[fp]["sources"].append(src)
+            continue
+        it = dict(it)
+        it["fingerprint"] = fp
+        it["sources"] = [it.get("source")] if it.get("source") else []
+        seen[fp] = it
+        out.append(it)
+    out.sort(key=lambda x: x.get("time") or "", reverse=True)
+    return out
+
+
+# ---------------- 快讯冗余：华尔街见闻 / 金十 ----------------
+
+def parse_wscn_lives(payload):
+    items = ((payload or {}).get("data") or {}).get("items") or []
+    out = []
+    for it in items:
+        if not isinstance(it, dict):
+            continue
+        text = _strip_html(it.get("content_text") or it.get("content") or "")
+        title = _strip_html(it.get("title") or "") or text[:80]
+        if not title:
+            continue
+        out.append({
+            "title": title, "time": _norm_time(it.get("display_time")),
+            "summary": text if text != title else "",
+            "source": "华尔街见闻", "url": it.get("uri") or "",
+            "code": f"wscn:{it.get('id')}",
+            "fingerprint": title_fingerprint(title),
+        })
+    return out
+
+
+def get_wscn_flash(limit=30):
+    """华尔街见闻全球快讯（新域名实测可用）。"""
+    _throttle("wscn", 3.0)
+    r = sess_get("https://api-one-wscn.awtmt.com/apiv1/content/lives",
+                 params={"channel": "global-channel", "client": "pc",
+                         "limit": int(limit or 30)},
+                 headers={"Referer": "https://wallstreetcn.com/"}, timeout=15)
+    return parse_wscn_lives(r.json())
+
+
+def parse_jin10_flash(payload):
+    rows = (payload or {}).get("data") or []
+    out = []
+    for it in rows:
+        if not isinstance(it, dict):
+            continue
+        data = it.get("data") or {}
+        if data.get("lock"):          # PLUS 锁定条目：不抓付费内容
+            continue
+        text = _strip_html(data.get("content") or "")
+        if not text:
+            continue
+        title = text[:80]
+        out.append({
+            "title": title, "time": _norm_time(it.get("time")),
+            "summary": text if len(text) > 80 else "",
+            "source": "金十数据",
+            "url": f"https://flash.jin10.com/detail/{it.get('id')}" if it.get("id") else "",
+            "code": f"jin10:{it.get('id')}",
+            "fingerprint": title_fingerprint(title),
+            "important": it.get("important") or 0,
+        })
+    return out
+
+
+def get_jin10_flash():
+    """金十快讯（需 x-app-id 头；锁定条目在 parse 层过滤）。"""
+    _throttle("jin10", 3.0)
+    r = sess_get("https://flash-api.jin10.com/get_flash_list",
+                 params={"channel": "-8200", "vip": "1"},
+                 headers={"x-app-id": "bVBF4FyRTn5NJF5n", "x-version": "1.0.0",
+                          "Referer": "https://www.jin10.com/"}, timeout=15)
+    return parse_jin10_flash(r.json())
+
+
+def get_flash_backup(limit=30):
+    """快讯冗余源（华尔街见闻+金十），逐源隔离，合并去重。
+    返回 (items, errors)；errors 为 {source_name: error_str}。"""
+    items, errors = [], {}
+    for name, fn in (("wscn_flash", lambda: get_wscn_flash(limit)),
+                     ("jin10_flash", get_jin10_flash)):
+        try:
+            rows = fn()
+            if rows:
+                items.extend(rows)
+            else:
+                errors[name] = "empty"
+        except Exception as e:
+            errors[name] = str(e)[:160]
+            _log(f"快讯冗余源 {name} 失败: {e}")
+    return dedupe_flash(items), errors
+
+
+# ---------------- 涨停梯队/连板/炸板（东财股池） ----------------
+
+_EM_POOL_UT = "7eea3edcaed734bea9cbfc24409ed989"
+_EM_POOLS = {"zt": "getTopicZTPool", "zb": "getTopicZBPool",
+             "dt": "getTopicDTPool"}
+
+
+def parse_em_pool(payload):
+    data = (payload or {}).get("data") or {}
+    pool = data.get("pool") or []
+    rows = []
+    for p in pool:
+        if not isinstance(p, dict) or not p.get("c"):
+            continue
+        rows.append({
+            "code": str(p.get("c")), "name": p.get("n") or "",
+            "pct": _fnum(p.get("zdp")), "lbc": p.get("lbc"),
+            "zbc": p.get("zbc"), "amount": _fnum(p.get("amount")),
+            "fund": _fnum(p.get("fund")), "industry": p.get("hybk") or "",
+            "first_time": p.get("fbt"), "last_time": p.get("lbt"),
+        })
+    return {"tc": data.get("tc"), "qdate": data.get("qdate"), "pool": rows}
+
+
+def _last_trading_day_str():
+    try:
+        from . import calendar as _cal
+        d = datetime.date.today()
+        for _ in range(15):
+            if _cal.is_trading_day(d):
+                return d.strftime("%Y%m%d"), d.strftime("%Y-%m-%d")
+            d -= datetime.timedelta(days=1)
+    except Exception:
+        pass
+    t = datetime.date.today()
+    return t.strftime("%Y%m%d"), t.strftime("%Y-%m-%d")
+
+
+def get_limit_pools(date=None):
+    """涨停/炸板/跌停池情绪指标（东财 push2ex，走 em_get 限流）。
+    返回 dict；三池全空返回 {}（调用方走降级保留旧值）。"""
+    ymd, iso = (str(date).replace("-", ""), str(date)) if date \
+        else _last_trading_day_str()
+    pools = {}
+    for kind, ep in _EM_POOLS.items():
+        r = em_get(f"https://push2ex.eastmoney.com/{ep}",
+                   params={"ut": _EM_POOL_UT, "dpt": "wz.ztzt",
+                           "Pageindex": "0", "pagesize": "300",
+                           "sort": "lbc:desc" if kind == "zt" else "fbt:asc",
+                           "date": ymd},
+                   headers={"Referer": "https://quote.eastmoney.com/"})
+        pools[kind] = parse_em_pool(r.json())
+    zt, zb, dt = pools["zt"], pools["zb"], pools["dt"]
+    zt_n = zt["tc"] if zt["tc"] is not None else len(zt["pool"])
+    zb_n = zb["tc"] if zb["tc"] is not None else len(zb["pool"])
+    dt_n = dt["tc"] if dt["tc"] is not None else len(dt["pool"])
+    if not (zt_n or zb_n or dt_n):
+        return {}
+    ladder = {}
+    for p in zt["pool"]:
+        if isinstance(p.get("lbc"), int) and p["lbc"] >= 2:
+            ladder[p["lbc"]] = ladder.get(p["lbc"], 0) + 1
+    top = sorted((p for p in zt["pool"] if isinstance(p.get("lbc"), int)),
+                 key=lambda p: -p["lbc"])[:10]
+    return {
+        "date": iso, "qdate": zt.get("qdate"),
+        "zt_count": zt_n, "zb_count": zb_n, "dt_count": dt_n,
+        "zb_rate": round(zb_n / (zt_n + zb_n) * 100, 1) if (zt_n + zb_n) else None,
+        "max_lbc": max((p["lbc"] for p in zt["pool"]
+                        if isinstance(p.get("lbc"), int)), default=0),
+        "ladder": {str(k): ladder[k] for k in sorted(ladder, reverse=True)},
+        "top_ladder": [{"code": p["code"], "name": p["name"], "lbc": p["lbc"],
+                        "industry": p["industry"]} for p in top],
+        "source": "东财股池",
+    }
+
+
+# ---------------- 讨论热度：雪球热帖 / 东财股吧 ----------------
+
+_XQ_SESSION = [None]
+_XQ_BOOT_AT = [0.0]
+
+
+def _xueqiu_session():
+    """雪球访客会话：先访问首页拿站方自动下发的访客 cookie 并缓存复用。
+    这是匿名访客态（非登录账号）；cookie 失效时重新引导一次。"""
+    if _XQ_SESSION[0] is not None and time.time() - _XQ_BOOT_AT[0] < 1800:
+        return _XQ_SESSION[0]
+    s = _mk_session()
+    _throttle("xueqiu", 5.0)
+    s.get("https://xueqiu.com/", timeout=15)
+    _XQ_SESSION[0] = s
+    _XQ_BOOT_AT[0] = time.time()
+    return s
+
+
+def parse_xueqiu_hot(payload):
+    out = []
+    for it in (payload or {}).get("items") or []:
+        st = (it or {}).get("original_status") or {}
+        if not st:
+            continue
+        text = _strip_html(st.get("title") or st.get("text") or "")
+        if not text:
+            continue
+        out.append({
+            "title": text[:80],
+            "time": _norm_time(st.get("created_at")),
+            "reply_count": st.get("reply_count") or 0,
+            "like_count": st.get("like_count") or 0,
+            "retweet_count": st.get("retweet_count") or 0,
+            "url": f"https://xueqiu.com/{st.get('user_id')}/{st.get('id')}"
+                   if st.get("id") else "",
+            "source": "雪球热帖",
+        })
+    return out
+
+
+def get_xueqiu_hot(size=15):
+    """雪球热门讨论（只取标题与热度计数，不抓全文）。严格限流 ≥5s。"""
+    _throttle("xueqiu", 5.0)
+    s = _xueqiu_session()
+    r = s.get("https://xueqiu.com/statuses/hot/listV2.json",
+              params={"since_id": "-1", "max_id": "-1", "size": int(size or 15)},
+              headers={"Referer": "https://xueqiu.com/"}, timeout=15)
+    r.raise_for_status()
+    return parse_xueqiu_hot(r.json())
+
+
+def parse_guba_list(html):
+    m = re.search(r"var article_list\s*=\s*", html or "")
+    if not m:
+        return []
+    try:
+        j, _ = json.JSONDecoder().raw_decode(html[m.end():])
+    except Exception:
+        return []
+    out = []
+    for p in j.get("re") or []:
+        if not isinstance(p, dict):
+            continue
+        title = _strip_html(p.get("post_title") or "")
+        if not title:
+            continue
+        out.append({
+            "title": title,
+            "time": _norm_time(p.get("post_publish_time")),
+            "click_count": p.get("post_click_count") or 0,
+            "comment_count": p.get("post_comment_count") or 0,
+            "url": (f"https://guba.eastmoney.com/news,{p.get('stockbar_code')},"
+                    f"{p.get('post_id')}.html") if p.get("post_id") else "",
+            "source": "东财股吧",
+        })
+    out.sort(key=lambda x: -(x["click_count"] + 10 * x["comment_count"]))
+    return out
+
+
+def get_guba_hot(code, limit=10):
+    """东财股吧个股热帖（标题+热度；guba 为东财域名，走 em_get 限流）。"""
+    code = str(code).strip()
+    r = em_get(f"https://guba.eastmoney.com/list,{code}.html",
+               headers={"Referer": "https://guba.eastmoney.com/"})
+    r.encoding = "utf-8"
+    return parse_guba_list(r.text)[:int(limit or 10)]
+
+
+# ---------------- 政策源：国务院 / 证监会 / 上交所 / 深交所 ----------------
+
+def parse_gov_policy(payload):
+    out = []
+    for it in payload or []:
+        if not isinstance(it, dict):
+            continue
+        title = _strip_html(it.get("TITLE") or "")
+        if not title:
+            continue
+        out.append({"title": title, "time": _norm_time(it.get("DOCRELPUBTIME")),
+                    "url": it.get("URL") or "", "source": "国务院",
+                    "fingerprint": title_fingerprint(title)})
+    return out
+
+
+def get_gov_policy(limit=20):
+    _throttle("policy", 5.0)
+    r = sess_get("https://www.gov.cn/zhengce/zuixin/ZUIXINZHENGCE.json",
+                 timeout=15)
+    return parse_gov_policy(r.json())[:int(limit or 20)]
+
+
+def parse_csrc_news(html):
+    """证监会首页 c100028 新闻链接（li-height + span.time 月-日）。"""
+    out = []
+    pat = re.compile(
+        r'<a[^>]+href="(/csrc/c100028/[^"]+)"[^>]*>(.*?)</a>\s*'
+        r'<span class="time">\s*([\d-]+)\s*</span>', re.S)
+    year = datetime.date.today().year
+    for href, title, md in pat.findall(html or ""):
+        title = _strip_html(title)
+        if len(title) < 8:
+            continue
+        out.append({"title": title,
+                    "time": _norm_time(f"{year}-{md}"),
+                    "url": "http://www.csrc.gov.cn" + href,
+                    "source": "证监会",
+                    "fingerprint": title_fingerprint(title)})
+    seen, uniq = set(), []
+    for it in out:
+        if it["fingerprint"] not in seen:
+            seen.add(it["fingerprint"])
+            uniq.append(it)
+    return uniq
+
+
+def get_csrc_news(limit=20):
+    """证监会新闻（https 实测超时，http 可用）。"""
+    _throttle("policy", 5.0)
+    r = sess_get("http://www.csrc.gov.cn/csrc/index.shtml", timeout=15)
+    r.encoding = r.apparent_encoding or "utf-8"
+    return parse_csrc_news(r.text)[:int(limit or 20)]
+
+
+def parse_sse_news(html):
+    out = []
+    pat = re.compile(
+        r'<span>\s*(\d{4}-\d{2}-\d{2})\s*</span>\s*'
+        r'<a[^>]+href="([^"]+)"[^>]*title="([^"]+)"', re.S)
+    for date, href, title in pat.findall(html or ""):
+        title = _strip_html(title)
+        if len(title) < 8:
+            continue
+        url = href if href.startswith("http") else "http://www.sse.com.cn" + href
+        out.append({"title": title, "time": _norm_time(date), "url": url,
+                    "source": "上交所", "fingerprint": title_fingerprint(title)})
+    return out
+
+
+def get_sse_news(limit=20):
+    _throttle("policy", 5.0)
+    r = sess_get("http://www.sse.com.cn/aboutus/mediacenter/hotandd/",
+                 timeout=15)
+    r.encoding = r.apparent_encoding or "utf-8"
+    return parse_sse_news(r.text)[:int(limit or 20)]
+
+
+def parse_szse_news(html):
+    """深交所新闻列表：每条含 var curHref/curTitle 与 span.time。"""
+    out = []
+    pat = re.compile(
+        r"var curHref\s*=\s*'([^']+)';.*?var curTitle\s*=\s*'([^']*)';.*?"
+        r'<span class="time">\s*([\d-]+)\s*</span>', re.S)
+    for href, title, date in pat.findall(html or ""):
+        title = _strip_html(title)
+        if len(title) < 8:
+            continue
+        url = ("http://www.szse.cn/aboutus/trends/news/" +
+               href.lstrip("./")) if not href.startswith("http") else href
+        out.append({"title": title, "time": _norm_time(date), "url": url,
+                    "source": "深交所", "fingerprint": title_fingerprint(title)})
+    return out
+
+
+def get_szse_news(limit=20):
+    _throttle("policy", 5.0)
+    r = sess_get("http://www.szse.cn/aboutus/trends/news/index.html",
+                 timeout=15)
+    r.encoding = r.apparent_encoding or "utf-8"
+    return parse_szse_news(r.text)[:int(limit or 20)]
+
+
+_POLICY_SOURCES = (("policy_gov", get_gov_policy), ("policy_csrc", get_csrc_news),
+                   ("policy_sse", get_sse_news), ("policy_szse", get_szse_news))
+
+
+def get_policy_news(limit=15):
+    """政策源合并（逐源隔离）。返回 (items, errors)。"""
+    items, errors = [], {}
+    for name, fn in _POLICY_SOURCES:
+        try:
+            rows = fn(limit)
+            if rows:
+                items.extend(rows)
+            else:
+                errors[name] = "empty"
+        except Exception as e:
+            errors[name] = str(e)[:160]
+            _log(f"政策源 {name} 失败: {e}")
+    items = dedupe_flash(items)
+    return items, errors

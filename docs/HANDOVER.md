@@ -510,6 +510,16 @@ tailscale serve status
 > 商品期货扩展（金/原油/碳酸锂/螺纹钢）；市场上下文进晨报与 /api/market/context；
 > 11 个新源注册探针。逐源实测结论见 docs/OPTIMIZATION_PLAN.md 第二阶段。
 > 隔离测试 tests/test_sources_batch1.py 51 项 + P1 53 项通过。
+>
+> **扩源第二批完成记录（2026-12-21）**：快讯冗余（华尔街见闻新域名 + 金十，
+> 标题指纹跨源去重入 Feed 并标注来源；财联社接口已死整源跳过）、东财
+> 涨停/炸板/跌停池（炸板率/连板梯队进市场上下文与晨报）、雪球热帖
+> （访客 cookie，只取标题与热度）+ 东财股吧个股热帖（extras.guba_hot）、
+> 政策源（国务院/证监会/上交所/深交所，关键词命中关注池入个股 Feed）；
+> 9 个新源注册探针，失败降级保留旧值。逐源实测结论见
+> docs/OPTIMIZATION_PLAN.md 第三阶段。隔离测试 tests/test_sources_batch2.py
+> 49 项 + 第一批 51 项 + P1 53 项通过。未验证：前端对新字段（limit_pools/
+> xueqiu_hot/policy/guba_hot）的展示适配与 npm run build。
 
 ---
 

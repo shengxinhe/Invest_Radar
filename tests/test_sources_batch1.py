@@ -250,13 +250,24 @@ def test_sync_events():
 def test_market_context_degrade():
     print("[sync] 市场上下文缓存与降级")
     orig = (fetcher.get_northbound, fetcher.get_overseas,
-            fetcher.get_commodities, fetcher.get_macro_latest)
+            fetcher.get_commodities, fetcher.get_macro_latest,
+            fetcher.get_limit_pools, fetcher.get_xueqiu_hot,
+            fetcher.get_flash_backup, fetcher.get_policy_news)
     fetcher.get_northbound = lambda days=5: {"沪股通": [{"date": "2026-12-21",
                                                          "deal_amt_yi": 80000}]}
     fetcher.get_overseas = lambda: [{"symbol": "usDJI", "name": "道琼斯",
                                      "price": 1, "pct": 1.0}]
     fetcher.get_commodities = lambda: {"AU0": {"name": "沪金", "latest": 790}}
     fetcher.get_macro_latest = lambda: {"cpi": {"label": "CPI", "value": 0.6}}
+    # 扩源第二批新源一并 mock，测试不打真实接口
+    fetcher.get_limit_pools = lambda: {"zt_count": 80, "zb_count": 30,
+                                       "dt_count": 10, "zb_rate": 27.3}
+    fetcher.get_xueqiu_hot = lambda size=10: [{"title": "热帖", "reply_count": 9}]
+    fetcher.get_flash_backup = lambda: ([{"title": "备份快讯", "time": "",
+                                          "source": "金十数据"}], {})
+    fetcher.get_policy_news = lambda: ([{"title": "政策标题", "time": "",
+                                         "source": "国务院",
+                                         "fingerprint": "x"}], {})
     try:
         ctx = sync.sync_market_context(force=True)
         check("上下文抓取", ctx["northbound"] and ctx["overseas"]
@@ -266,8 +277,13 @@ def test_market_context_degrade():
         fetcher.get_overseas = lambda: []
         fetcher.get_commodities = lambda: {}
         fetcher.get_macro_latest = lambda: {}
+        fetcher.get_limit_pools = lambda: {}
+        fetcher.get_xueqiu_hot = lambda size=10: []
+        fetcher.get_flash_backup = lambda: ([], {"wscn_flash": "empty",
+                                                 "jin10_flash": "empty"})
+        fetcher.get_policy_news = lambda: ([], {"policy_gov": "empty"})
         ctx2 = sync.sync_market_context(force=True)
-        check("全失败回退旧缓存", ctx2["northbound"] and len(ctx2["stale_fields"]) == 4)
+        check("全失败回退旧缓存", ctx2["northbound"] and len(ctx2["stale_fields"]) >= 6)
         check("失败状态落库", store.data_status("market:context")["status"] == "failed")
         # 单源失败 → 其余更新、该字段保留旧值
         fetcher.get_overseas = lambda: [{"symbol": "usIXIC", "name": "纳斯达克",
@@ -277,7 +293,9 @@ def test_market_context_degrade():
               and ctx3["northbound"] and "northbound" in ctx3["stale_fields"])
     finally:
         (fetcher.get_northbound, fetcher.get_overseas,
-         fetcher.get_commodities, fetcher.get_macro_latest) = orig
+         fetcher.get_commodities, fetcher.get_macro_latest,
+         fetcher.get_limit_pools, fetcher.get_xueqiu_hot,
+         fetcher.get_flash_backup, fetcher.get_policy_news) = orig
 
 
 # ---------------------------------------------------------------- 探针注册

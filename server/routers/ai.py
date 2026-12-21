@@ -320,6 +320,28 @@ async def api_ai_daily_brief():
             lines_in.append("未来两周宏观公布：" + "；".join(
                 f"{e.get('date')} {e.get('name')}"
                 f"{'（预估）' if e.get('estimated') else ''}" for e in ev[:6]))
+        lp = mk.get("limit_pools") or {}
+        if lp:
+            ladder = "、".join(f"{k}连板{v}只" for k, v in
+                               (lp.get("ladder") or {}).items())
+            top = "、".join(f"{x.get('name')}{x.get('lbc')}连板"
+                            for x in (lp.get("top_ladder") or [])[:5])
+            lines_in.append(
+                f"短线情绪（{lp.get('date')}）：涨停{lp.get('zt_count')}只、"
+                f"炸板{lp.get('zb_count')}只（炸板率{lp.get('zb_rate')}%）、"
+                f"跌停{lp.get('dt_count')}只、最高{lp.get('max_lbc')}连板"
+                + (f"；梯队：{ladder}" if ladder else "")
+                + (f"；龙头：{top}" if top else ""))
+        xq = mk.get("xueqiu_hot") or []
+        if xq:
+            lines_in.append("雪球热议：" + "；".join(
+                f"{x.get('title', '')[:40]}（评{x.get('reply_count')}）"
+                for x in xq[:5]))
+        pol = mk.get("policy") or []
+        if pol:
+            lines_in.append("最新政策/监管动态：" + "；".join(
+                f"[{x.get('source')}] {x.get('title', '')[:50]}"
+                for x in pol[:6]))
         if mk.get("stale_fields"):
             lines_in.append(f"（市场数据缺失/过期字段：{mk['stale_fields']}，勿编造）")
     for s in b["stocks"]:
