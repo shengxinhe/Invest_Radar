@@ -9,7 +9,7 @@ from datetime import datetime
 from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import StreamingResponse
 
-from invest_radar import analyzer, config, fetcher, sources, store, sync
+from invest_radar import ailayer, analyzer, config, fetcher, sources, store, sync
 from invest_radar.websearch import web_search
 from server import quotes, sse
 
@@ -40,6 +40,54 @@ def _fmt_entry(e):
         "date": datetime.fromtimestamp(e["published_at"]).strftime("%Y-%m-%d")
         if e.get("published_at") else "",
     }
+
+
+def _annotate_ai(entries):
+    """第四阶段 AI 层附加字段（向后兼容，只加不改）：
+    每条词条附加 cluster（事件聚类）与 thesis_score（支持/反驳强度，
+    无 thesis 为 None）。评分优先读缓存（thesis 变化自动失效），
+    未命中现场规则打分并落库。entries 需含 id/code/type/title/content/
+    level/published_at。"""
+    if not entries:
+        return entries
+    annotated = ailayer.annotate_clusters(entries)
+    watch_map = {w["code"]: w for w in store.list_watch()}
+    th_hash = {code: store.thesis_hash(w.get("thesis"))
+               for code, w in watch_map.items()}
+    ids = [e["id"] for e in annotated]
+    cached = store.thesis_score_map(ids, th_hash_by_code=th_hash)
+    # 已有 AI 解读的 thesis_impact（融合打分用）
+    ai_impact = {}
+    try:
+        qs = ",".join("?" * len(ids))
+        for r in store.conn().execute(
+                f"SELECT entry_id, thesis_impact FROM entry_ai "
+                f"WHERE user_id=1 AND entry_id IN ({qs})", ids).fetchall():
+            ai_impact[r["entry_id"]] = r["thesis_impact"] or ""
+    except Exception:
+        ai_impact = {}
+    for e in annotated:
+        watch = watch_map.get(e.get("code"))
+        if not watch or not (watch.get("thesis") or "").strip():
+            e["thesis_score"] = None
+            continue
+        row = cached.get(e["id"])
+        if row:
+            e["thesis_score"] = {
+                "score": row["score"], "label": row["label"],
+                "relevance": row["relevance"], "explain": row["explain"],
+                "cached": True,
+            }
+        else:
+            result = ailayer.thesis_score(
+                e, watch, ai_impact=ai_impact.get(e["id"], ""))
+            e["thesis_score"] = result
+            try:
+                store.save_thesis_score(e["id"], e["code"], result,
+                                        th_hash=th_hash.get(e["code"], ""))
+            except Exception:
+                pass
+    return annotated
 
 
 def _kline_payload(kline, limit=120):
@@ -161,9 +209,11 @@ def api_chart(code: str, days: int = 120):
 @router.get("/api/stock/{code}/entries")
 def api_entries(code: str, type: str | None = None,
                 days: int = 30, level: str | None = None, limit: int = 200,
-                status: str | None = None):
+                status: str | None = None, cluster: bool = False,
+                sort: str = ""):
     rows = store.list_entries(code, type, days, level, limit)
     states = store.state_map([e["id"] for e in rows])
+    annotated = {e["id"]: e for e in _annotate_ai(rows)}
     out = []
     for e in rows:
         item = _fmt_entry(e)
@@ -171,9 +221,17 @@ def api_entries(code: str, type: str | None = None,
         item["status"] = (st or {}).get("status", "unread")
         item["is_read"] = (st or {}).get("is_read", 0)
         item["note"] = (st or {}).get("note", "")
+        ann = annotated.get(e["id"]) or {}
+        item["cluster"] = ann.get("cluster")
+        item["thesis_score"] = ann.get("thesis_score")
         out.append(item)
     if status:
         out = [x for x in out if x["status"] == status]
+    if cluster:
+        out = [x for x in out
+               if not x.get("cluster") or x["cluster"]["is_representative"]]
+    if sort == "thesis":
+        out.sort(key=lambda x: -abs((x.get("thesis_score") or {}).get("score") or 0))
     return ok(out)
 
 
@@ -251,10 +309,21 @@ def api_reports(code: str):
 
 
 @router.get("/api/market")
-def api_market(days: int = 2, limit: int = 60):
-    """全市场快讯（大盘背景）"""
+def api_market(days: int = 2, limit: int = 60, cluster: bool = False):
+    """全市场快讯（大盘背景）；cluster=1 时同事件多源只留代表条目。"""
     rows = store.list_entries("MARKET", "market", days, None, limit)
-    return ok([_fmt_entry(e) for e in rows])
+    annotated = {e["id"]: e for e in _annotate_ai(rows)}
+    out = []
+    for e in rows:
+        item = _fmt_entry(e)
+        ann = annotated.get(e["id"]) or {}
+        item["cluster"] = ann.get("cluster")
+        item["thesis_score"] = ann.get("thesis_score")
+        out.append(item)
+    if cluster:
+        out = [x for x in out
+               if not x.get("cluster") or x["cluster"]["is_representative"]]
+    return ok(out)
 
 
 @router.get("/api/market/context")
@@ -271,10 +340,13 @@ def api_entry(eid: str):
     if not e:
         fail("词条不存在", 404)
     ai = store.get_entry_ai(eid)
+    ann = _annotate_ai([e])[0]
     return ok({
         "id": e["id"], "code": e["code"], "type": e["type"],
         "title": e["title"], "url": e["url"], "content": e["content"],
         "level": e["level"],
+        "cluster": ann.get("cluster"),
+        "thesis_score": ann.get("thesis_score"),
         "published_at": e["published_at"],
         "date": datetime.fromtimestamp(e["published_at"]).strftime("%Y-%m-%d %H:%M")
         if e.get("published_at") else "",
@@ -350,11 +422,15 @@ async def api_sync(code: str):
 # ---------------- 资讯流 ----------------
 
 @router.get("/api/feed")
-async def api_feed(cursor: str = "", limit: int = 25, filter: str | None = None):
+async def api_feed(cursor: str = "", limit: int = 25, filter: str | None = None,
+                   cluster: bool = False, sort: str = ""):
     """
     全来源混合资讯流。
     展示序 = (level_rank ASC, type_rank ASC, published_at DESC, id DESC)
     SQL 端完成排序与复合 keyset 分页，与游标同源 → 不重复、不遗漏、同时间戳可正确切页。
+    第四阶段附加字段：cluster（事件聚类）/ thesis_score（支持反驳强度）。
+    cluster=1 时本页内同事件只留代表条目；sort=thesis 时本页按
+    |thesis_score| 降序（分页游标仍按展示序推进，页内重排不影响翻页完整性）。
     """
     c = store.conn()
     limit = max(1, min(limit, 60))
@@ -396,15 +472,31 @@ async def api_feed(cursor: str = "", limit: int = 25, filter: str | None = None)
     has_more = len(rows) > limit
     rows = rows[:limit]
 
+    raw_entries = [{
+        "id": r["id"], "code": r["code"], "type": r["type"],
+        "title": r["title"], "url": r["url"], "content": r["content"],
+        "level": r["level"], "published_at": r["published_at"],
+        "name": r["stock_name"],
+    } for r in rows]
+    annotated = {e["id"]: e for e in _annotate_ai(raw_entries)}
+
     items = []
     for r in rows:
         ts = r["published_at"]
+        ann = annotated.get(r["id"]) or {}
         items.append({
             "id": r["id"], "code": r["code"], "name": r["stock_name"],
             "type": r["type"], "title": r["title"], "url": r["url"],
             "level": r["level"], "published_at": ts,
             "date": datetime.fromtimestamp(ts).strftime("%m-%d %H:%M") if ts else "",
+            "cluster": ann.get("cluster"),
+            "thesis_score": ann.get("thesis_score"),
         })
+    if cluster:
+        items = [x for x in items
+                 if not x.get("cluster") or x["cluster"]["is_representative"]]
+    if sort == "thesis":
+        items.sort(key=lambda x: -abs((x.get("thesis_score") or {}).get("score") or 0))
 
     next_cursor = None
     if has_more and rows:

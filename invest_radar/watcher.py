@@ -25,7 +25,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from . import config, fetcher, sources, store, sync
+from . import ailayer, config, fetcher, sources, store, sync
 from . import notify
 from .analyzer import score_notices
 
@@ -663,12 +663,18 @@ def make_daily_brief():
              "price": q["price"] if q else None,
              "pct": q["pct"] if q else None,
              "pe": q["pe"] if q else None, "pb": q["pb"] if q else None}
-        # 24h 内词条
+        # 24h 内词条（第四阶段：附 thesis 评分，按 |score| 降序，晨报优先看强信号）
         for t, label in (("notice", "公告"), ("news", "新闻"),
                          ("qa", "互动"), ("report", "研报"), ("event", "事件")):
             rows = store.list_entries(w["code"], t, days=1, limit=50)
-            s[label] = [{"title": r["title"], "level": r["level"], "id": r["id"]}
-                        for r in rows]
+            items = []
+            for r in rows:
+                ts = ailayer.thesis_score(r, w)
+                items.append({"title": r["title"], "level": r["level"],
+                              "id": r["id"], "thesis_score": ts})
+            items.sort(key=lambda x: -abs((x.get("thesis_score") or {})
+                                          .get("score") or 0))
+            s[label] = items
         out["stocks"].append(s)
     # 市场上下文（扩源第一批）：失败隔离，缺失明确标注 stale_fields
     try:

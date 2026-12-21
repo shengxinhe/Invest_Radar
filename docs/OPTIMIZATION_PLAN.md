@@ -91,7 +91,26 @@
 
 验收：快讯双源去重率与延迟有记录；情绪指标缺失时晨报明确标注而非空白。
 
-## 第四阶段：AI 与产品层
+## 第四阶段：AI 与产品层【已完成 2026-12-21】
+
+实现记录（`invest_radar/ailayer.py`，纯本地算法，不调 LLM/付费 embedding）：
+- 事件聚类：标题归一化 + 字符 bigram Jaccard/包含度 + 并查集，同 code、
+  72h 时间窗内合并；Feed/个股词条/市场快讯附加 `cluster` 字段
+  （代表条目/来源数/来源列表/可信度 high·medium·low，官方>主流>社区），
+  `cluster=1` 只留代表条目；原始条目不删，向后兼容。
+- Thesis 评分：规则 + 利好/利空词典 + 关注关键词相关性，-100~+100，
+  命中词与规则记录在 `explain`；已有 AI 解读 thesis_impact 时融合 ±15；
+  无 thesis 返回 null。评分落库 `entry_thesis_score`（迁移 009，
+  thesis 变化按 hash 自动失效）；`sort=thesis` 按 |score| 排序；
+  晨报词条按评分排序并标注 `[thesis±N]`。
+- 复盘闭环：`GET /api/ai/review-stats`（code/period/horizons 参数）
+  从研究记录/报告/thesis 历史/AI 解读提取带日期判断，词典判方向，
+  结合日 K 算后续 5/20 交易日命中率与方向对齐平均收益；
+  样本不足/K 线不足在 `note` 明确标注不编造；统计注入月度复盘 prompt。
+- 隔离测试与 CI：`tests/run_all.py` 一键跑 5 个隔离测试文件
+  （P1 53 + 扩源一 51 + 扩源二 49 + AI 层 46 + Feed 分页合成版 7 = 206 项，
+  临时 DB + mock，离线可重复）；`.github/workflows/ci.yml`
+  装依赖 + compileall + run_all（RADAR_DISABLE_BACKGROUND=1）。
 
 1. 事件聚类：同一事件多源报道合并为一条，标注来源数与可信度。
 2. Thesis 评分：每条信息对 thesis 的支持/反驳强度打分，晨报按分数排序。

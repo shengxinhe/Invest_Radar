@@ -8,7 +8,7 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel
 
-from invest_radar import config, fetcher, store, watcher
+from invest_radar import ailayer, config, fetcher, store, watcher
 from invest_radar.websearch import web_search
 from server import sse, usersecret
 from server.llm import client as llm
@@ -351,7 +351,10 @@ async def api_ai_daily_brief():
         for label in ("公告", "新闻", "互动", "研报", "事件"):
             for it in s.get(label) or []:
                 mark = "⚠" if it["level"] == "risk" else ("✓" if it["level"] == "positive" else "")
-                lines_in.append(f"  {label}{mark}: {it['title'][:60]}")
+                ts = it.get("thesis_score") or {}
+                score_txt = (f" [thesis{ts['score']:+.0f}]"
+                             if ts.get("score") is not None else "")
+                lines_in.append(f"  {label}{mark}: {it['title'][:60]}{score_txt}")
     today = datetime.now().strftime("%Y-%m-%d %A")
     prompt = (
         f"今天是 {today}。以下是我关注池的最新快照。请输出一份 ≤500 字的晨报，"
@@ -751,6 +754,20 @@ def api_export_report(rid: int):
 
 # ---------------- M6 · 月度研究复盘 ----------------
 
+@router.get("/api/ai/review-stats")
+def api_review_stats(code: str = "", period: str = "", horizons: str = "5,20"):
+    """复盘统计（第四阶段）：当时判断 vs 后续走势，纯本地计算不调 LLM。
+    code 为空统计全部标的；period='YYYY-MM' 只取该月判断；
+    horizons 为逗号分隔的交易日数。样本不足在 note 里明确标注。"""
+    try:
+        hs = tuple(int(x) for x in horizons.split(",") if x.strip())
+    except ValueError:
+        fail("horizons 格式错误，应为逗号分隔整数如 5,20", 400)
+    hs = tuple(h for h in hs if 1 <= h <= 250) or (5, 20)
+    return ok(ailayer.review_stats(store, code=code, period=period,
+                                   horizons=hs))
+
+
 @router.post("/api/ai/monthly-review")
 async def api_monthly_review(body: dict):
     """
@@ -806,6 +823,25 @@ async def api_monthly_review(body: dict):
         prompt += f"【当月 thesis 变更】\n" + "\n".join(th_lines) + "\n\n"
     if rep_lines:
         prompt += f"【当月已生成的研究记录】\n" + "\n".join(rep_lines[:8]) + "\n\n"
+
+    # 第四阶段复盘闭环：当时判断 vs 后续走势的量化统计（本地计算）
+    try:
+        stats = ailayer.review_stats(store, code=code, period=period)
+        stat_lines = [f"判断样本 {stats['samples']} 条"
+                      f"（有方向 {stats['directional']} 条，"
+                      f"来源 {stats['by_source']}）"]
+        for h, v in stats["horizons"].items():
+            if v["n"]:
+                stat_lines.append(
+                    f"后续 {h} 个交易日：样本 {v['n']}，命中 {v['hits']}，"
+                    f"命中率 {v['hit_rate']}%，方向对齐平均收益 "
+                    f"{v['avg_aligned_ret']}%")
+        if stats["note"]:
+            stat_lines.append(stats["note"])
+        prompt += "【判断复盘统计（本地量化，勿改数字）】\n" + \
+            "\n".join(stat_lines) + "\n\n"
+    except Exception:
+        pass
 
     prompt += (
         "请输出月度复盘（≤600 字，严格依据上面时间线，不引入资料外信息）：\n"

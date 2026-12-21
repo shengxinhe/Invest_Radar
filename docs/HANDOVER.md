@@ -493,7 +493,7 @@ tailscale serve status
 | ~~P1~~ ✅ 已完成 2026-12-21 | 通知从分级骨架做到可投递闭环 | `notify.py` 没有发送器，`watcher` 没有常驻调度，webhook 配置未用，`/api/watcher/queue` 空 | 增加可注入的 notifier + 调度/手动触发；mock webhook 测试 P1 立即、P2 汇总、P3 不推送；72h 去重、配额、失败状态和 `mark_sent/mark_failed` 闭环；`/api/watcher/queue` 返回真实队列 |
 | ~~P1~~ ✅ 已完成 2026-12-21 | 让数据新鲜度和失败降级真实生效 | `mark_failed` 无调用者，上游失败被吞成空，K 线空结果不回退旧缓存，quote 时间为本机接收时间，缺节假日日历 | 用 mock 上游覆盖超时/空/限流：旧有效数据保留并标 `failed/stale`，不覆盖 fetched_at；UI 与 AI 上下文显示正确状态/时间；K 线失败返回旧缓存或明确错误而非 500；至少支持节假日/非交易时间 |
 | ~~P1~~ ✅ 已完成 2026-12-21 | 修前端与后端契约断点 | 自检 `/api/system/probe` 404；`/api/watcher/queue` 空；部分 SSE 请求不带 `API_BASE`；APK 文档过期 | 设置页自检能看到各源状态；队列接口有真实数据；同源 PWA 与开发代理 `npm run build` 通过；所有 SSE 统一走 `API_BASE` 或明确只支持同源；README 删除不存在 APK 路径或补全 Capacitor 工程 |
-| P2 | 做隔离的自动化测试与 CI | 现有脚本依赖 8000 真实服务、个人 DB、备份、外网和真实 AI，且写真实库 | 测试用临时 DB/fixture 和 mock 网络/LLM；不依赖个人 data、不调用付费接口；`pytest`（或统一入口）可并行/重复跑；覆盖 FTS、迁移、降级、通知、AI 缓存失效和前端构建 |
+| ~~P2~~ ✅ 已完成 2026-12-21 | 做隔离的自动化测试与 CI | 现有脚本依赖 8000 真实服务、个人 DB、备份、外网和真实 AI，且写真实库 | 测试用临时 DB/fixture 和 mock 网络/LLM；不依赖个人 data、不调用付费接口；`pytest`（或统一入口）可并行/重复跑；覆盖 FTS、迁移、降级、通知、AI 缓存失效和前端构建（前端构建仍待本地验证） |
 | P2 | 清理死代码/不一致 | `prune_quotes` 重复定义；`EM_MIN_INTERVAL` 未用；`universe` 新增数计算不对；5 日分时自然日；备份保留数量与脚本说明不一致；README 有公网入口 | 静态检查/ruff 通过；删除或合并重复函数；配置真正生效；备份按策略轮转并验证；README 仅保留 127.0.0.1 + Tailscale 安全路径 |
 
 > **P1 完成记录（2026-12-21）**：通知投递闭环（可注入 notifier + webhook 发送器、
@@ -520,6 +520,23 @@ tailscale serve status
 > docs/OPTIMIZATION_PLAN.md 第三阶段。隔离测试 tests/test_sources_batch2.py
 > 49 项 + 第一批 51 项 + P1 53 项通过。未验证：前端对新字段（limit_pools/
 > xueqiu_hot/policy/guba_hot）的展示适配与 npm run build。
+>
+> **第四阶段 AI 层完成记录（2026-12-21）**：`invest_radar/ailayer.py`
+> 纯本地算法（不调 LLM/付费 embedding）。事件聚类（标题归一化+字符
+> bigram 相似度+并查集，同 code/72h 窗，代表条目/来源数/可信度
+> 官方>主流>社区，Feed/entries/market 附加 `cluster` 字段、
+> `cluster=1` 只留代表，不删原始条目）；thesis 评分（规则+词典+
+> 关注词相关性 -100~+100，explain 记录命中词，AI 解读融合 ±15，
+> 无 thesis 返回 null，落库 `entry_thesis_score` 迁移 009、thesis
+> 变化按 hash 失效，`sort=thesis` 排序，晨报按评分排序标注）；
+> 复盘闭环（`GET /api/ai/review-stats` 从研究记录/报告/thesis 历史/
+> AI 解读提取判断，结合日 K 算 5/20 日命中率与方向对齐收益，
+> 样本不足明确标注，统计注入月度复盘 prompt）；隔离测试统一入口
+> `tests/run_all.py`（5 文件 206 项：P1 53+扩源一 51+扩源二 49+
+> AI 层 46+Feed 分页合成版 7）+ GitHub Actions CI
+> （`.github/workflows/ci.yml`，compileall+run_all，
+> RADAR_DISABLE_BACKGROUND=1）。未验证：前端对 cluster/thesis_score
+> 新字段的展示适配与 npm run build；CI 首次运行待推 main 后观察。
 
 ---
 
@@ -529,6 +546,7 @@ tailscale serve status
 
 | 脚本 | 内容 | 依赖 |
 |---|---|---|
+| `tests/run_all.py` | 隔离测试统一入口：P1 可靠性 53 + 扩源一 51 + 扩源二 49 + AI 层 46 + Feed 分页合成版 7 = 206 项 | 临时 DB + mock，离线可重复；CI 同入口（`.github/workflows/ci.yml`） |
 | `tests/test_feed_pagination.py` | 用 FastAPI `TestClient` 包 `/api/feed`：全量翻页、覆盖 DB 总数、展示序单调、同时间戳切片、risk/positive 筛选、非法游标容错，共 7 项断言 | 真实 `data/radar.db`；`TestClient(app)` 会触发 lifespan（含共享轮询、后台 `update_universe`），可能访问外网并写 DB |
 | `tests/test_acceptance.py` | 综合验收 26 项：安全/CORS、DB 完整性与迁移/FTS/核心数据、19 个 API、Feed 分页、共享轮询/指数、AI 状态/一次解读、备份恢复、PWA 资源、DB/WAL/quote 保留/周末快照 | **必须先在 127.0.0.1:8000 启动服务**；需要已有 DB、至少 3 份备份、已配置的 AI Key、外网访问腾讯/其他源；不是离线单测 |
 

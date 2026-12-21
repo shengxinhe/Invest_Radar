@@ -296,6 +296,22 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
   name       TEXT,
   applied_at INTEGER
 );
+
+-- 第四阶段 AI 层：thesis 评分缓存（规则打分结果，thesis 变化后按 hash 失效）
+CREATE TABLE IF NOT EXISTS entry_thesis_score (
+  user_id     INTEGER NOT NULL DEFAULT 1,
+  entry_id    TEXT NOT NULL,
+  code        TEXT NOT NULL,
+  score       REAL,
+  label       TEXT DEFAULT '',
+  relevance   REAL DEFAULT 0,
+  explain     TEXT DEFAULT '',
+  thesis_hash TEXT DEFAULT '',
+  updated_at  INTEGER,
+  PRIMARY KEY (user_id, entry_id)
+);
+CREATE INDEX IF NOT EXISTS idx_ets_user_code
+  ON entry_thesis_score(user_id, code, score);
 """
 
 
@@ -1409,6 +1425,48 @@ def load_timeline(code, period):
         return _json.loads(r["v"])
     except Exception:
         return []
+
+
+# ---------------- thesis 评分缓存（第四阶段 AI 层） ----------------
+
+def save_thesis_score(entry_id, code, result, th_hash="", uid=None):
+    """result 为 ailayer.thesis_score 返回 dict；None 表示无 thesis，不落库。"""
+    if result is None:
+        return
+    uid = _uid(uid)
+    c = conn()
+    c.execute("""
+        INSERT INTO entry_thesis_score(user_id,entry_id,code,score,label,
+                                       relevance,explain,thesis_hash,updated_at)
+        VALUES(?,?,?,?,?,?,?,?,?)
+        ON CONFLICT(user_id,entry_id) DO UPDATE SET
+          code=excluded.code, score=excluded.score, label=excluded.label,
+          relevance=excluded.relevance, explain=excluded.explain,
+          thesis_hash=excluded.thesis_hash, updated_at=excluded.updated_at
+    """, (uid, entry_id, code, result.get("score"), result.get("label", ""),
+          result.get("relevance", 0), result.get("explain", ""),
+          th_hash, now()))
+    c.commit()
+
+
+def thesis_score_map(entry_ids, th_hash_by_code=None, uid=None):
+    """批量取缓存评分 {entry_id: row}；thesis_hash 不匹配的视为失效不返回。"""
+    uid = _uid(uid)
+    if not entry_ids:
+        return {}
+    qs = ",".join("?" * len(entry_ids))
+    rows = conn().execute(
+        f"SELECT * FROM entry_thesis_score WHERE user_id=? AND entry_id IN ({qs})",
+        [uid, *entry_ids]).fetchall()
+    out = {}
+    for r in rows:
+        d = dict(r)
+        if th_hash_by_code is not None:
+            want = th_hash_by_code.get(d["code"], "")
+            if (d.get("thesis_hash") or "") != want:
+                continue
+        out[d["entry_id"]] = d
+    return out
 
 
 # ---------------- 统计 ----------------
