@@ -12,7 +12,7 @@ from datetime import datetime, timedelta
 
 import pandas as pd
 
-from . import store
+from . import sources, store
 from .fetcher import sess_get, em_get, _log
 
 TENCENT_KLINE = "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get"
@@ -165,19 +165,43 @@ def get_kline_bars(code, period, force=False):
 
     bars = []
     pre_close = None
-    if period in ("day", "week", "month"):
-        bars = _tencent_kline(code, period, 250)
-    elif period == "minute":
-        bars, pre_close = _tencent_minute(code)
-    elif period == "5day":
-        bars = _tencent_5day_minute(code)
-    else:
-        bars = _em_minute_kline(code, period)
+    src = "tencent_quote" if period not in ("5m", "15m", "30m", "60m") else "em_news"
+    try:
+        if period in ("day", "week", "month"):
+            bars = _tencent_kline(code, period, 250)
+        elif period == "minute":
+            bars, pre_close = _tencent_minute(code)
+        elif period == "5day":
+            bars = _tencent_5day_minute(code)
+        else:
+            bars = _em_minute_kline(code, period)
+    except Exception as e:
+        # 降级：上游失败回退旧缓存，标 failed 且不覆盖 fetched_at
+        store.mark_failed(key, e, source=src)
+        sources.record_result(src, False, e)
+        cached = (store.load_timeline(code, period) if is_timeline
+                  else store.load_kline(code, period, limit))
+        if cached:
+            return {"bars": cached, "pre_close": None, "from_cache": True,
+                    "stale": True, "error": str(e)[:200]}
+        return {"bars": [], "pre_close": None, "from_cache": False,
+                "stale": False, "error": str(e)[:200]}
 
     if bars:
         if is_timeline:
             store.save_timeline(code, period, bars)
         else:
             store.save_kline(code, period, bars)
-        store.mark_fetched(key)
-    return {"bars": bars, "pre_close": pre_close, "from_cache": False}
+        store.mark_fetched(key, source=src)
+        sources.record_result(src, True)
+        return {"bars": bars, "pre_close": pre_close, "from_cache": False}
+    # 空结果：同样回退旧缓存（不覆盖 fetched_at，状态自然变 stale）
+    store.mark_failed(key, "empty result", source=src)
+    sources.record_result(src, False, "empty result")
+    cached = (store.load_timeline(code, period) if is_timeline
+              else store.load_kline(code, period, limit))
+    if cached:
+        return {"bars": cached, "pre_close": None, "from_cache": True,
+                "stale": True, "error": "empty result"}
+    return {"bars": [], "pre_close": None, "from_cache": False,
+            "stale": False, "error": "empty result"}

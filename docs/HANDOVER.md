@@ -11,7 +11,7 @@
 - 本次接手前，本地 `main` 与 `origin/main` 完全一致（`ca24767`），没有未推送提交，也没有已跟踪文件的未提交改动。`local` 分支停在更早的 `67a6d37`，是 `main` 的祖先，没有独有提交。
 - 本地真正独有、不能靠 Git 传走的是运行时数据和个人配置：`data/radar.db`、`data/backups/`、`config.local.py`、`.env`、`out/`、`tools/`、`node_modules/` 等。**不要把它们加入 Git。**
 - 交接时现有两个测试都通过：Feed 分页 7/7、综合验收 26/26。但测试依赖本机已有数据库、备份、网络和已配置的 DeepSeek Key，不是可在干净 clone 上直接重复的 hermetic 测试。
-- **最大的接手风险**：干净库的一键初始化/迁移目前是坏的；`requirements.txt` 少了 `cryptography`；AI Key 实际只走数据库密文而不是 `.env` 兜底；通知、自检接口和部分新鲜度状态只有半套实现。详见「已知问题和坑」「TODO」。
+- **最大的接手风险**：干净库的一键初始化/迁移目前是坏的；`requirements.txt` 少了 `cryptography`；AI Key 实际只走数据库密文而不是 `.env` 兜底；通知、自检接口和新鲜度状态原为半套实现，P1 已于 2026-12-21 闭环（见 TODO 与 docs/OPTIMIZATION_PLAN.md）。详见「已知问题和坑」「TODO」。
 
 ---
 
@@ -107,7 +107,7 @@ flowchart LR
 | `store.py` | SQLite schema、线程本地连接 + WAL、watch、entry、FTS、AI 缓存、thesis 历史、状态、研究笔记/报告、聊天、行情/K 线、TTL/新鲜度、维护 |
 | `analyzer.py` | 关键词打分、估值/趋势/财务简读、告警阈值计算；供 sync / watcher 使用 |
 | `watcher.py` | 两条线：`watch_tick()` 公告轮询写告警队列；`monitor_stock()/monitor_tick()` 参数化深度监控；也提供 `make_daily_brief()` |
-| `notify.py` | P1/P2/P3 关键词分类、72h 标题去重、`notification_log` 写入、配额/待发送查询；**没有实际 HTTP 推送实现** |
+| `notify.py` | P1/P2/P3 关键词分类、72h 标题去重、`notification_log` 写入、配额/待发送查询；HTTP 推送已实现（企微/飞书/Telegram，P1 2026-12-21） |
 | `pyutil.py` | 中文转拼音（搜索用） |
 
 ### `server/` 主要模块
@@ -490,11 +490,19 @@ tailscale serve status
 | P0 | 修全新数据库 bootstrap 与迁移幂等性 | `store.init()` 无触发器/trigram，`migrations.runner` 在空库 001 重复 ALTER 报错；新人无法复现测试 | 在临时空目录 clone + 创建空 DB，按 README 初始化成功；`entry_fts`/`stock_fts` 为 trigram 且有 6 个同步触发器；`schema_migrations` 完整；10 条以上搜索/Feed/启动 smoke 通过，不触碰用户真实 data |
 | P0 | 补齐依赖与可移植启动 | `requirements.txt` 缺 `cryptography`；后台/备份脚本硬编码个人路径；启动 bat 会误杀 8000 端口进程 | 干净 venv 仅按 README 安装后 `python -c "import server.main"` 成功；脚本用相对项目根或参数；无硬编码个人目录；启动前只处理自己进程 |
 | P0 | 统一并落实 DeepSeek Key 配置路径 | `.env` 的 Key 实际不生效；DB 密文依赖 `.key_secret`；README 与实现互相矛盾 | 两种方式二选一并文档化：推荐设置页/DB，或 `current_key()` 明确回退 env；无 Key 时 AI 返回清晰 503；密钥不写日志、不出现在 API；换环境重建密钥的流程有验证 |
-| P1 | 通知从分级骨架做到可投递闭环 | `notify.py` 没有发送器，`watcher` 没有常驻调度，webhook 配置未用，`/api/watcher/queue` 空 | 增加可注入的 notifier + 调度/手动触发；mock webhook 测试 P1 立即、P2 汇总、P3 不推送；72h 去重、配额、失败状态和 `mark_sent/mark_failed` 闭环；`/api/watcher/queue` 返回真实队列 |
-| P1 | 让数据新鲜度和失败降级真实生效 | `mark_failed` 无调用者，上游失败被吞成空，K 线空结果不回退旧缓存，quote 时间为本机接收时间，缺节假日日历 | 用 mock 上游覆盖超时/空/限流：旧有效数据保留并标 `failed/stale`，不覆盖 fetched_at；UI 与 AI 上下文显示正确状态/时间；K 线失败返回旧缓存或明确错误而非 500；至少支持节假日/非交易时间 |
-| P1 | 修前端与后端契约断点 | 自检 `/api/system/probe` 404；`/api/watcher/queue` 空；部分 SSE 请求不带 `API_BASE`；APK 文档过期 | 设置页自检能看到各源状态；队列接口有真实数据；同源 PWA 与开发代理 `npm run build` 通过；所有 SSE 统一走 `API_BASE` 或明确只支持同源；README 删除不存在 APK 路径或补全 Capacitor 工程 |
+| ~~P1~~ ✅ 已完成 2026-12-21 | 通知从分级骨架做到可投递闭环 | `notify.py` 没有发送器，`watcher` 没有常驻调度，webhook 配置未用，`/api/watcher/queue` 空 | 增加可注入的 notifier + 调度/手动触发；mock webhook 测试 P1 立即、P2 汇总、P3 不推送；72h 去重、配额、失败状态和 `mark_sent/mark_failed` 闭环；`/api/watcher/queue` 返回真实队列 |
+| ~~P1~~ ✅ 已完成 2026-12-21 | 让数据新鲜度和失败降级真实生效 | `mark_failed` 无调用者，上游失败被吞成空，K 线空结果不回退旧缓存，quote 时间为本机接收时间，缺节假日日历 | 用 mock 上游覆盖超时/空/限流：旧有效数据保留并标 `failed/stale`，不覆盖 fetched_at；UI 与 AI 上下文显示正确状态/时间；K 线失败返回旧缓存或明确错误而非 500；至少支持节假日/非交易时间 |
+| ~~P1~~ ✅ 已完成 2026-12-21 | 修前端与后端契约断点 | 自检 `/api/system/probe` 404；`/api/watcher/queue` 空；部分 SSE 请求不带 `API_BASE`；APK 文档过期 | 设置页自检能看到各源状态；队列接口有真实数据；同源 PWA 与开发代理 `npm run build` 通过；所有 SSE 统一走 `API_BASE` 或明确只支持同源；README 删除不存在 APK 路径或补全 Capacitor 工程 |
 | P2 | 做隔离的自动化测试与 CI | 现有脚本依赖 8000 真实服务、个人 DB、备份、外网和真实 AI，且写真实库 | 测试用临时 DB/fixture 和 mock 网络/LLM；不依赖个人 data、不调用付费接口；`pytest`（或统一入口）可并行/重复跑；覆盖 FTS、迁移、降级、通知、AI 缓存失效和前端构建 |
 | P2 | 清理死代码/不一致 | `prune_quotes` 重复定义；`EM_MIN_INTERVAL` 未用；`universe` 新增数计算不对；5 日分时自然日；备份保留数量与脚本说明不一致；README 有公网入口 | 静态检查/ruff 通过；删除或合并重复函数；配置真正生效；备份按策略轮转并验证；README 仅保留 127.0.0.1 + Tailscale 安全路径 |
+
+> **P1 完成记录（2026-12-21）**：通知投递闭环（可注入 notifier + webhook 发送器、
+> watcher 常驻调度/手动触发、`/api/watcher/queue` 真实队列、配额按已发送计）；
+> 新鲜度降级（mark_failed 真实调用者、K线/筹码回退旧缓存、quote 用行情时间、
+> 2026 休市日历 `invest_radar/calendar.py`）；契约修复（`/api/system/probe`、
+> SSE 统一 API_BASE、README APK 表述）；源探针框架 `invest_radar/sources.py`。
+> 隔离测试 `tests/test_p1_reliability.py` 53 项通过（临时 DB + mock，离线可重复跑）。
+> 未验证：前端 `npm run build`（环境无 node_modules）、真实 webhook 投递（需用户配置后自测）。
 
 ---
 

@@ -98,6 +98,14 @@ FEISHU_WEBHOOK = ""
 # Telegram: ("bot_token", "chat_id")
 TELEGRAM = ("", "")
 
+# 守望者常驻调度（服务 lifespan 内后台任务；间隔保守，避免打爆数据源）
+WATCHER_ENABLED = True
+WATCHER_INTERVAL_SEC = 900        # 公告轮询间隔（秒），默认 15 分钟
+# 交易日历覆盖（见 invest_radar/calendar.py；内置 2026 休市表）
+HOLIDAYS = []                     # 追加休市日 ["2027-01-01", ...]
+EXTRA_TRADING_DAYS = []           # 特殊开市日
+HOLIDAY_FILE = ""                 # 如 "data/holidays.json"
+
 
 # ============ 告警阈值 ============
 ALERT = {

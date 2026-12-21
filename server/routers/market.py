@@ -9,7 +9,7 @@ from datetime import datetime
 from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import StreamingResponse
 
-from invest_radar import analyzer, config, fetcher, store, sync
+from invest_radar import analyzer, config, fetcher, sources, store, sync
 from invest_radar.websearch import web_search
 from server import quotes, sse
 
@@ -193,13 +193,34 @@ def api_extras(code: str):
             except json.JSONDecodeError:
                 pass
 
-    data = {
-        "holders": fetcher.get_holders(code),
-        "margin": fetcher.get_margin(code, 10),
-        "lockup": fetcher.get_lockup(code),
-        "lhb": fetcher.get_lhb(code, 120),
-    }
-    store.mark_fetched(key)
+    try:
+        data = {
+            "holders": fetcher.get_holders(code),
+            "margin": fetcher.get_margin(code, 10),
+            "lockup": fetcher.get_lockup(code),
+            "lhb": fetcher.get_lhb(code, 120),
+        }
+    except Exception as e:
+        data = None
+        err = e
+    if not data or not any(data.values()):
+        # 降级：上游失败/全空 → 回退旧缓存并标 failed，不覆盖 fetched_at
+        err = locals().get("err", "empty extras")
+        store.mark_failed(key, err, source="em_news")
+        sources.record_result("em_news", False, err)
+        raw = store.conn().execute(
+            "SELECT v FROM meta WHERE k=?", (f"chip_json:{code}",)).fetchone()
+        if raw:
+            try:
+                cached = json.loads(raw["v"])
+                cached["stale"] = True
+                return ok(cached)
+            except json.JSONDecodeError:
+                pass
+        return ok({"holders": [], "margin": [], "lockup": [], "lhb": [],
+                   "stale": True, "error": str(err)[:200]})
+    store.mark_fetched(key, source="em_news")
+    sources.record_result("em_news", True)
     c = store.conn()
     c.execute("INSERT OR REPLACE INTO meta(k,v) VALUES(?,?)",
               (f"chip_json:{code}", json.dumps(data, ensure_ascii=False)))

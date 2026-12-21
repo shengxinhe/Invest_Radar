@@ -512,7 +512,7 @@ async function genReview() {
   reviewing.value = true;
   reviewText.value = "";
   const period = new Date().toISOString().slice(0, 7);
-  await postSSE("/api/ai/monthly-review", { code: props.code, period }, {
+  await postSSE(`${API_BASE}/api/ai/monthly-review`, { code: props.code, period }, {
     onChunk: (t) => { reviewText.value += t; },
     onError: (m) => { reviewText.value = "⚠ " + m.msg; },
   }, { timeoutMs: 240000 });

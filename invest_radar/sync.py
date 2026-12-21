@@ -15,7 +15,7 @@
 from datetime import datetime
 from concurrent.futures import ThreadPoolExecutor
 
-from . import analyzer, fetcher, store
+from . import analyzer, fetcher, sources, store
 
 
 def _ts(dt_str, fmt="%Y-%m-%d"):
@@ -94,8 +94,8 @@ def sync_news(code, news, stock=None, market=None):
             "level": tag_map.get(n["tag"], "neutral"),
         } for n in analyzer.score_news(news, pw)]
         new, total = store.bulk_upsert_entries(items)
-
-    store.mark_fetched(f"news:{code}")
+        store.mark_fetched(f"news:{code}", source="sina_news")
+    # 空结果不 mark_fetched：保留旧 fetched_at，状态自然 stale，旧数据不被覆盖
     return new, total
 
 
@@ -180,6 +180,13 @@ def sync_all(code, stock=None, progress=None):
     stock.setdefault("tags", stock.get("tags") or stock.get("alias") or [])
     stock.setdefault("keywords", [])
 
+    _step_keys = {"新闻": (f"news:{code}", "sina_news"),
+                  "研报": (f"report:{code}", "em_report"),
+                  "龙虎榜": (f"chip:{code}", "em_news"),
+                  "解禁": (f"chip:{code}", "em_news"),
+                  "两融": (f"chip:{code}", "em_news"),
+                  "股东": (f"chip:{code}", "em_news")}
+
     def step(name, fn, fmt=None):
         if progress:
             progress(name, "start", "")
@@ -189,6 +196,10 @@ def sync_all(code, stock=None, progress=None):
                 progress(name, "ok", fmt(v) if fmt else "")
             return v
         except Exception as e:
+            fkey, src = _step_keys.get(name, (f"sync:{code}", ""))
+            store.mark_failed(fkey, e, source=src)
+            if src:
+                sources.record_result(src, False, e)
             if progress:
                 progress(name, "fail", str(e)[:80])
             return None
@@ -227,6 +238,13 @@ def sync_all(code, stock=None, progress=None):
                         progress(name, "ok", "")
             except Exception as e:
                 fetched[key] = None
+                # 降级：标 failed 保留旧 fetched_at 与旧数据
+                fkey = {"quote": f"quote:{code}", "kline": f"kline:{code}:day",
+                        "notices": f"notice:{code}", "irm": f"qa:{code}"}[key]
+                src = {"quote": "tencent_quote", "kline": "tencent_quote",
+                       "notices": "cninfo_notice", "irm": "cninfo_irm"}[key]
+                store.mark_failed(fkey, e, source=src)
+                sources.record_result(src, False, e)
                 if progress:
                     progress(name, "fail", str(e)[:80])
 
@@ -235,7 +253,12 @@ def sync_all(code, stock=None, progress=None):
     m = fetcher.build_metrics(q, k) if q else None
     if m:
         store.save_quote(m)
-        store.mark_fetched(f"quote:{code}")
+        store.mark_fetched(f"quote:{code}", source="tencent_quote")
+        sources.record_result("tencent_quote", True)
+    elif fetched.get("quote") is not None:
+        # 空行情（非异常路径）：标 failed，旧行情保留
+        store.mark_failed(f"quote:{code}", "empty quote", source="tencent_quote")
+        sources.record_result("tencent_quote", False, "empty quote")
     res["raw"]["quote"] = m
     res["raw"]["kline"] = k
 
@@ -279,11 +302,23 @@ def sync_all(code, stock=None, progress=None):
 
 
 def sync_light(code, name=""):
-    """未关注的票：只抓行情，快速出概览"""
-    q = _fetch_quote(code)
-    k = fetcher.get_kline(code)
+    """未关注的票：只抓行情，快速出概览。失败标 failed 并保留旧行情。"""
+    try:
+        q = _fetch_quote(code)
+    except Exception as e:
+        store.mark_failed(f"quote:{code}", e, source="tencent_quote")
+        sources.record_result("tencent_quote", False, e)
+        return {"code": code, "quote": None, "kline": None, "error": str(e)[:200]}
+    try:
+        k = fetcher.get_kline(code)
+    except Exception:
+        k = None
     m = fetcher.build_metrics(q, k) if q else None
     if m:
         store.save_quote(m)
-        store.mark_fetched(f"quote:{code}")
+        store.mark_fetched(f"quote:{code}", source="tencent_quote")
+        sources.record_result("tencent_quote", True)
+    else:
+        store.mark_failed(f"quote:{code}", "empty quote", source="tencent_quote")
+        sources.record_result("tencent_quote", False, "empty quote")
     return {"code": code, "quote": m, "kline": k}

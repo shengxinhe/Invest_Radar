@@ -25,7 +25,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from . import config, fetcher, store, sync
+from . import config, fetcher, sources, store, sync
 from . import notify
 from .analyzer import score_notices
 
@@ -583,6 +583,9 @@ def watch_tick(quiet=False, full_sync=False):
             notices = fetcher.get_notices(code)
         except Exception as e:
             report["errors"].append(f"{code}: {str(e)[:60]}")
+            # 降级：保留旧公告数据，只标 failed，不覆盖 fetched_at
+            store.mark_failed(f"notice:{code}", e, source="cninfo_notice")
+            sources.record_result("cninfo_notice", False, e)
             continue
         report["checked"] += len(notices)
         scored = score_notices(notices)
@@ -596,11 +599,8 @@ def watch_tick(quiet=False, full_sync=False):
             # 风险/利好 且 从未见过的才入队（seen/queue 双重防重）
             if n["level"] in ("high", "good") and not was_seen and eid not in queued_ids:
                 prio = notify.classify(n["title"], n["level"])
-                if notify.already_notified(code, n["title"]):
-                    continue
-                notify.log_notification(
-                    prio, code, n["title"], eid,
-                    status="queued" if prio in ("p1", "p2") else "skipped")
+                if notify.enqueue(prio, code, n["title"], eid) is None:
+                    continue  # 72h 内已通知过，去重
                 queue.append({
                     "id": eid,
                     "code": code,
@@ -634,6 +634,12 @@ def watch_tick(quiet=False, full_sync=False):
         _save_json(SEEN, seen)
     _save_json(QUEUE, queue)
 
+    # 投递闭环：P1 立即 / P2 汇总；无渠道配置时保持 queued 不报错
+    try:
+        report["delivery"] = notify.deliver_pending()
+    except Exception as e:
+        report["delivery"] = {"sent": 0, "failed": 0, "error": str(e)[:120]}
+
     if not quiet:
         print(f"检查 {len(watch_list)} 只 | 公告 {report['checked']} 条 | "
               f"新告警 {report['new']} 条")
@@ -665,6 +671,40 @@ def make_daily_brief():
                         for r in rows]
         out["stocks"].append(s)
     return out
+
+
+# ---------------------------------------------------------------- 队列与调度
+
+def get_queue(limit=100):
+    """真实告警队列（/api/watcher/queue 用）：文件队列 + 待投递通知状态。"""
+    queue = _load_json(QUEUE, [])
+    if not isinstance(queue, list):
+        queue = []
+    queue = sorted(queue, key=lambda a: a.get("first_seen", 0), reverse=True)
+    return queue[:limit]
+
+
+def queue_status():
+    return {"queue": get_queue(), "notify": notify.stats(),
+            "channels": [c["type"] for c in notify.channels_from_config()]}
+
+
+async def scheduler_loop(interval=None):
+    """
+    常驻调度（FastAPI lifespan 后台任务）：周期 watch_tick（含投递）。
+    间隔默认 config.WATCHER_INTERVAL_SEC（900s 保守值）；单轮失败不退出。
+    """
+    import asyncio
+    interval = int(interval or getattr(config, "WATCHER_INTERVAL_SEC", 900) or 900)
+    interval = max(60, interval)
+    while True:
+        try:
+            await asyncio.to_thread(watch_tick, quiet=True)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            pass
+        await asyncio.sleep(interval)
 
 
 # ---------------------------------------------------------------- CLI

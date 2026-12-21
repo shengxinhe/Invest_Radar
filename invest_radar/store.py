@@ -1105,6 +1105,22 @@ def clear_chat(scope, uid=None):
 
 # ---------------- 行情 ----------------
 
+def _quote_ts(q):
+    """行情时间（腾讯 vals[30] 已规范化）→ ts；不可得/不合理时回退本机时间。"""
+    import datetime as _dt
+    t = q.get("time") or q.get("quote_time") or ""
+    if t:
+        for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M"):
+            try:
+                ts = int(_dt.datetime.strptime(str(t)[:19], fmt).timestamp())
+                # 合理性：不超前本机 5 分钟、不早于 30 天（防脏数据污染新鲜度）
+                if now() - 30 * 86400 <= ts <= now() + 300:
+                    return ts
+            except (ValueError, TypeError):
+                continue
+    return now()
+
+
 def save_quote(q):
     if not q or not q.get("price"):
         return
@@ -1113,7 +1129,7 @@ def save_quote(q):
         INSERT OR REPLACE INTO quote(code,ts,price,pct,volume_ratio,pe,pb,mcap,
           open,high,low,prev_close,amount_wan,turnover_pct,amplitude_pct)
         VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-    """, (q["code"], now(), q["price"], q.get("pct"),
+    """, (q["code"], _quote_ts(q), q["price"], q.get("pct"),
           q.get("vol_ratio"), q.get("pe_ttm"), q.get("pb"), q.get("mcap_yi"),
           q.get("open"), q.get("high"), q.get("low"), q.get("prev_close"),
           q.get("amount_wan"), q.get("turnover_pct"), q.get("amplitude_pct")))
@@ -1341,13 +1357,9 @@ def need_refresh(key):
 
 
 def _is_trading_time():
-    """粗略判断：工作日 9:15-15:05"""
-    import datetime
-    n = datetime.datetime.now()
-    if n.weekday() >= 5:
-        return False
-    t = n.hour * 60 + n.minute
-    return (9 * 60 + 15) <= t <= (15 * 60 + 5)
+    """交易时段判断：周末 + 2026 休市表 + 配置覆盖（invest_radar/calendar.py）"""
+    from . import calendar as _cal
+    return _cal.is_trading_time()
 
 
 # ---------------- K线 ----------------

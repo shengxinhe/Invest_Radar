@@ -1,3 +1,5 @@
+import { API_BASE } from "./env.js";
+
 /**
  * M2 · SSE 前端统一解析器
  * 处理：不完整数据块 / 多事件同块 / UTF-8 跨界 / 取消 / 错误上报
@@ -75,6 +77,8 @@ export async function readSSE(response, handlers = {}, signal) {
  * @returns {Promise<void>}
  */
 export async function postSSE(url, body, handlers = {}, opts = {}) {
+  // 统一走 API_BASE：调用方传相对 /api 路径时自动补（APK 跨站必需）
+  if (typeof url === "string" && url.startsWith("/api/")) url = API_BASE + url;
   const { signal, timeoutMs = 240000 } = opts;
   const ctrl = new AbortController();
   const timer = timeoutMs ? setTimeout(() => ctrl.abort(), timeoutMs) : null;

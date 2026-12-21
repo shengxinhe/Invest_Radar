@@ -233,7 +233,11 @@ tools\cloudflared.exe tunnel --url http://127.0.0.1:8000
 
 ---
 
-## 打包成 Android APK
+## 打包成 Android APK（可选）
+
+> 说明：仓库里**没有**现成的 `web/android/` 工程，也没有预编译 APK；
+> 下面的步骤会在本地用 Capacitor 生成 Android 工程后再打包。
+> 日常使用推荐 PWA（浏览器打开服务地址 → 添加到主屏幕），无需打包。
 
 <details>
 <summary>点击展开（需要 Android Studio）</summary>
@@ -251,7 +255,7 @@ cd web
 npm install
 npm run build
 
-npx cap add android
+npx cap add android   # 首次执行：生成 web/android/ 工程（不在仓库内）
 npx cap sync android
 npx cap open android
 ```

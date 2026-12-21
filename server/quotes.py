@@ -18,7 +18,8 @@ import secrets
 import time
 
 
-from invest_radar import fetcher, store
+from invest_radar import calendar as radar_calendar
+from invest_radar import fetcher, sources, store
 
 log = logging.getLogger("quotes")
 
@@ -36,6 +37,7 @@ _lock = asyncio.Lock()
 MAX_SUBS = 128           # M8: 多用户，放宽订阅上限
 
 STATS = {"polls": 0, "pushes": 0, "errors": 0, "last_poll": 0, "last_error": ""}
+_fail_marked: dict[str, float] = {}  # mark_failed 节流
 
 
 def _is_trading_time(now: datetime.datetime | None = None) -> bool:
@@ -45,11 +47,7 @@ def _is_trading_time(now: datetime.datetime | None = None) -> bool:
     节假日不单独判断（无交易日历时按工作日近似，非交易时段自动降频到 60s）。
     """
     try:
-        dt = now or datetime.datetime.now()
-        if dt.weekday() >= 5:          # 周六 / 周日
-            return False
-        hm = dt.hour * 60 + dt.minute
-        return (9 * 60 + 30 <= hm <= 11 * 60 + 30) or (13 * 60 <= hm <= 15 * 60)
+        return radar_calendar.is_trading_time(now)
     except Exception:
         return False
 
@@ -159,6 +157,19 @@ async def _poll_once():
     for code in codes:
         q = quotes.get(code)
         if not q or not q.get("price"):
+            # 降级：保留旧缓存并标 stale；mark_failed 节流到每分钟一次防写放大
+            if code in _cache:
+                _cache[code] = {**_cache[code], "stale": True}
+            last = _fail_marked.get(code, 0)
+            if time.time() - last > 60:
+                _fail_marked[code] = time.time()
+                try:
+                    await asyncio.to_thread(
+                        store.mark_failed, f"quote:{code}",
+                        "empty quote", "tencent_quote")
+                except Exception:
+                    pass
+                sources.record_result("tencent_quote", False, "empty quote")
             continue
         try:
             prev = _cache.get(code)
@@ -171,7 +182,9 @@ async def _poll_once():
                 "mcap": q.get("mcap_yi"),
                 "vol_ratio": q.get("vol_ratio"),
                 "turnover": q.get("turnover_pct"),
-                "ts": int(time.time()),
+                # 行情时间而非本机接收时间（不可得时回退接收时间）
+                "ts": store._quote_ts(q),
+                "stale": False,
             }
             # 只有实际变化才推送（价格/涨跌幅）
             if (prev is None

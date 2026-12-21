@@ -166,6 +166,7 @@
 import { ref, computed, onMounted, watch, onUnmounted } from "vue";
 import { api, levelDot } from "../api.js";
 import { postSSE } from "../sse.js";
+import { API_BASE } from "../env.js";
 
 const props = defineProps({ entryId: String });
 defineEmits(["close"]);
@@ -242,7 +243,7 @@ async function genAI(force) {
   aiDone.value = false;
   aiCached.value = false;
   try {
-    await postSSE(`/api/entry/${props.entryId}/ai${force ? "?force=true" : ""}`,
+    await postSSE(`${API_BASE}/api/entry/${props.entryId}/ai${force ? "?force=true" : ""}`,
       null,
       {
         onStart: (m) => { if (m.cached) aiCached.value = true; },
@@ -271,7 +272,7 @@ async function ask() {
   chatStreaming.value = true;
   chatRaw.value = "";
   try {
-    await postSSE(`/api/entry/${props.entryId}/chat`, { question: q }, {
+    await postSSE(`${API_BASE}/api/entry/${props.entryId}/chat`, { question: q }, {
       onChunk: (text) => { chatRaw.value += text; },
       onDone: () => {
         chatLog.value.push({ role: "assistant", content: chatRaw.value });
@@ -302,7 +303,7 @@ async function runDebate() {
   ];
   try {
     const code = d.value.code;
-    await postSSE(`/api/stock/${code}/debate`, null, {
+    await postSSE(`${API_BASE}/api/stock/${code}/debate`, null, {
       onProgress: (m) => {
         const order = ["bull", "bear", "judge"];
         const i = order.indexOf(m.stage);

@@ -14,7 +14,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 
-from invest_radar import config, store
+from invest_radar import config, store, watcher
 from invest_radar.universe import update_universe
 from server import quotes
 from server.llm import client as llm_client
@@ -29,7 +29,9 @@ async def lifespan(app):
     # 幂等迁移：全新库首次启动即补齐 FTS 触发器/版本记录，老库已应用则跳过
     from migrations.runner import run_migrations
     run_migrations()
-    await quotes.start()           # M5: 共享行情轮询
+    _bg = os.environ.get("RADAR_DISABLE_BACKGROUND") != "1"  # 测试隔离开关
+    if _bg:
+        await quotes.start()       # M5: 共享行情轮询
 
     async def _warm_universe():
         """主数据过期就后台补，不阻塞冷启动。"""
@@ -38,9 +40,17 @@ async def lifespan(app):
         except Exception as e:
             print(f"[universe] 更新失败: {e}")
 
-    app.state.universe_task = asyncio.create_task(_warm_universe())
+    app.state.universe_task = (asyncio.create_task(_warm_universe())
+                               if _bg else None)
+    # P1: 守望者常驻调度（公告轮询 + 通知投递），间隔可配置、默认保守
+    app.state.watcher_task = None
+    if _bg and getattr(config, "WATCHER_ENABLED", True):
+        app.state.watcher_task = asyncio.create_task(watcher.scheduler_loop())
     yield
-    await quotes.stop()
+    if app.state.watcher_task:
+        app.state.watcher_task.cancel()
+    if _bg:
+        await quotes.stop()
     await llm_client.close_http_client()
 
 

@@ -20,6 +20,7 @@
 <script setup>
 import { ref } from "vue";
 import { postSSE } from "../sse.js";
+import { API_BASE } from "../env.js";
 
 const text = ref("");
 const streaming = ref(false);
@@ -31,7 +32,7 @@ async function gen() {
   text.value = "";
   error.value = "";
   unavailable.value = "";
-  await postSSE("/api/ai/today-focus", null, {
+  await postSSE(`${API_BASE}/api/ai/today-focus`, null, {
     onChunk: (t) => { text.value += t; },
     onError: (m) => {
       if (m.msg && m.msg.includes("不足")) {

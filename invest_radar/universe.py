@@ -22,9 +22,14 @@ def update_universe(force=False):
     if not force and not store.need_refresh("universe"):
         return store.count_stocks(), 0
 
-    import akshare as ak
-    df = ak.stock_info_a_code_name()
+    try:
+        import akshare as ak
+        df = ak.stock_info_a_code_name()
+    except Exception as e:
+        store.mark_failed("universe", e, source="em_news")
+        raise
     if df is None or df.empty:
+        store.mark_failed("universe", "empty universe", source="em_news")
         raise RuntimeError("拉取全 A 股列表失败")
 
     rows = []

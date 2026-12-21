@@ -897,65 +897,9 @@ def get_quotes_batch(codes):
 # ---------------- 数据源探测 ----------------
 
 def probe_sources(sample_code="600500"):
-    """检测 6 个外部数据源的连通性与返回条数。"""
-    code = str(sample_code).strip()
-
-    def _probe(name, fn):
-        start = time.time()
-        try:
-            res = fn()
-            latency = int((time.time() - start) * 1000)
-            ok = bool(res)
-            detail = ""
-            if isinstance(res, tuple):
-                detail = f"个股 {len(res[0])} 条 / 快讯 {len(res[1])} 条"
-            elif isinstance(res, list):
-                detail = f"返回 {len(res)} 条"
-            elif isinstance(res, dict):
-                detail = f"字段 {len(res)} 个"
-            elif res is not None:
-                detail = str(res)[:80]
-            return {"name": name, "ok": ok, "latency_ms": latency,
-                    "detail": detail, "error": "" if ok else "空结果"}
-        except Exception as e:
-            latency = int((time.time() - start) * 1000)
-            _log(f"probe_sources {name} 失败: {e}")
-            return {"name": name, "ok": False, "latency_ms": latency,
-                    "detail": "", "error": str(e)}
-
-    def _probe_tencent_quote():
-        url = "http://qt.gtimg.cn/q=sh600500"
-        req = urllib.request.Request(url, headers={"User-Agent": UA})
-        raw = urllib.request.urlopen(req, timeout=10).read().decode("gbk")
-        vals = raw.split('"')[1].split("~")
-        if len(vals) < 53:
-            return {}
-        return {"name": vals[1], "price": vals[3], "pct": vals[32]}
-
-    def _probe_cninfo_irm():
-        return get_interactive("000001")
-
-    tasks = [
-        ("东财快讯", lambda: getNewsByColumns(columns=("345",), page_size=10)),
-        ("东财F10个股新闻", lambda: _fetch_f10_news(code)),
-        ("巨潮公告", lambda: get_notices(code, days=7)),
-        ("巨潮互动易", _probe_cninfo_irm),
-        ("东财研报", lambda: get_reports(code)),
-        ("腾讯行情", _probe_tencent_quote),
-    ]
-
-    results = []
-    with ThreadPoolExecutor(max_workers=6) as ex:
-        futures = {ex.submit(_probe, name, fn): name for name, fn in tasks}
-        for fut in as_completed(futures):
-            try:
-                results.append(fut.result())
-            except Exception as e:
-                results.append({"name": futures[fut], "ok": False,
-                                "latency_ms": 0, "detail": "", "error": str(e)})
-    order = {name: i for i, (name, _) in enumerate(tasks)}
-    results.sort(key=lambda x: order.get(x.get("name"), 99))
-    return results
+    """检测外部数据源连通性（委托 sources 探针框架，含健康状态）。"""
+    from . import sources
+    return sources.probe_all()
 
 
 # ---------------- K线（复用 klinefetch 的缓存与多源） ----------------
