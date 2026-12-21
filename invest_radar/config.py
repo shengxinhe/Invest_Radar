@@ -106,6 +106,12 @@ HOLIDAYS = []                     # 追加休市日 ["2027-01-01", ...]
 EXTRA_TRADING_DAYS = []           # 特殊开市日
 HOLIDAY_FILE = ""                 # 如 "data/holidays.json"
 
+# 商品期货组合（新浪内盘主连；CU0铜/AU0金/SC0原油/LC0碳酸锂/RB0螺纹钢）
+COMMODITIES = ["CU0", "AU0", "SC0", "LC0", "RB0"]
+# 宏观公布日历精确日期覆盖（见 invest_radar/macro.py；留空用公布规律推算）
+MACRO_CALENDAR_FILE = ""          # 如 "data/macro_calendar.json"
+MACRO_EVENTS = []                 # [{"date": "2027-01-09", "name": "CPI/PPI"}]
+
 
 # ============ 告警阈值 ============
 ALERT = {

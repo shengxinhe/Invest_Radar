@@ -148,7 +148,7 @@ def api_stock(code: str, refresh: bool = False):
         "trend": analyzer.trend_read(quote) if quote else None,
         "valuation": analyzer.valuation(quote) if quote else [],
         "entries_count": {t: len(store.list_entries(code, t, 3650, None, 500))
-                          for t in ("notice", "news", "qa", "report")},
+                          for t in ("notice", "news", "qa", "report", "event")},
     })
 
 
@@ -193,16 +193,26 @@ def api_extras(code: str):
             except json.JSONDecodeError:
                 pass
 
-    try:
-        data = {
-            "holders": fetcher.get_holders(code),
-            "margin": fetcher.get_margin(code, 10),
-            "lockup": fetcher.get_lockup(code),
-            "lhb": fetcher.get_lhb(code, 120),
-        }
-    except Exception as e:
-        data = None
-        err = e
+    # 逐源隔离：单源失败返回空列表，不拖垮其余（扩源第一批事件类一并返回）
+    def _safe(fn):
+        try:
+            return fn() or []
+        except Exception:
+            return []
+    data = {
+        "holders": _safe(lambda: fetcher.get_holders(code)),
+        "margin": _safe(lambda: fetcher.get_margin(code, 10)),
+        "lockup": _safe(lambda: fetcher.get_lockup(code)),
+        "lhb": _safe(lambda: fetcher.get_lhb(code, 120)),
+        "block_trade": _safe(lambda: fetcher.get_block_trade(code)),
+        "org_survey": _safe(lambda: fetcher.get_org_survey(code)),
+        "holder_change": _safe(lambda: fetcher.get_holder_change(code)),
+        "earnings": _safe(lambda: fetcher.get_earnings_forecast(code)),
+        "dividend": _safe(lambda: fetcher.get_dividend(code)),
+        "hot_rank": _safe(lambda: [fetcher.get_hot_rank_of(code)]),
+    }
+    data["hot_rank"] = [x for x in data["hot_rank"] if x]
+    err = "empty extras"
     if not data or not any(data.values()):
         # 降级：上游失败/全空 → 回退旧缓存并标 failed，不覆盖 fetched_at
         err = locals().get("err", "empty extras")
@@ -218,6 +228,8 @@ def api_extras(code: str):
             except json.JSONDecodeError:
                 pass
         return ok({"holders": [], "margin": [], "lockup": [], "lhb": [],
+                   "block_trade": [], "org_survey": [], "holder_change": [],
+                   "earnings": [], "dividend": [], "hot_rank": [],
                    "stale": True, "error": str(err)[:200]})
     store.mark_fetched(key, source="em_news")
     sources.record_result("em_news", True)
@@ -239,6 +251,12 @@ def api_market(days: int = 2, limit: int = 60):
     """全市场快讯（大盘背景）"""
     rows = store.list_entries("MARKET", "market", days, None, limit)
     return ok([_fmt_entry(e) for e in rows])
+
+
+@router.get("/api/market/context")
+def api_market_context(refresh: bool = False):
+    """市场上下文：北向/海外隔夜/商品/宏观实际值与公布日历（晨报同源）。"""
+    return ok(sync.sync_market_context(force=refresh))
 
 
 # ---------------- 词条 ----------------
@@ -339,7 +357,8 @@ async def api_feed(cursor: str = "", limit: int = 25, filter: str | None = None)
 
     level_expr = "CASE e.level WHEN 'risk' THEN 0 WHEN 'positive' THEN 1 ELSE 2 END"
     type_expr = ("CASE e.type WHEN 'notice' THEN 0 WHEN 'qa' THEN 1 "
-                 "WHEN 'news' THEN 2 WHEN 'report' THEN 3 ELSE 9 END")
+                 "WHEN 'news' THEN 2 WHEN 'report' THEN 3 WHEN 'event' THEN 4 "
+                 "ELSE 9 END")
 
     where = ["e.code != 'MARKET'"]
     args = []

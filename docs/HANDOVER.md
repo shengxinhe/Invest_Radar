@@ -503,6 +503,13 @@ tailscale serve status
 > SSE 统一 API_BASE、README APK 表述）；源探针框架 `invest_radar/sources.py`。
 > 隔离测试 `tests/test_p1_reliability.py` 53 项通过（临时 DB + mock，离线可重复跑）。
 > 未验证：前端 `npm run build`（环境无 node_modules）、真实 webhook 投递（需用户配置后自测）。
+>
+> **扩源第一批完成记录（2026-12-21）**：上交所 e 互动（沪市问答）、东财 datacenter
+> 扩展（大宗/调研/增减持/业绩预告快报/分红，事件类入 Feed）、北向（净买入停披露，
+> 用成交额口径）、人气榜、宏观实际值+公布日历（规律表+配置覆盖）、腾讯海外隔夜、
+> 商品期货扩展（金/原油/碳酸锂/螺纹钢）；市场上下文进晨报与 /api/market/context；
+> 11 个新源注册探针。逐源实测结论见 docs/OPTIMIZATION_PLAN.md 第二阶段。
+> 隔离测试 tests/test_sources_batch1.py 51 项 + P1 53 项通过。
 
 ---
 

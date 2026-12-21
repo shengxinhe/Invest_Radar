@@ -665,11 +665,17 @@ def make_daily_brief():
              "pe": q["pe"] if q else None, "pb": q["pb"] if q else None}
         # 24h 内词条
         for t, label in (("notice", "公告"), ("news", "新闻"),
-                         ("qa", "互动"), ("report", "研报")):
+                         ("qa", "互动"), ("report", "研报"), ("event", "事件")):
             rows = store.list_entries(w["code"], t, days=1, limit=50)
             s[label] = [{"title": r["title"], "level": r["level"], "id": r["id"]}
                         for r in rows]
         out["stocks"].append(s)
+    # 市场上下文（扩源第一批）：失败隔离，缺失明确标注 stale_fields
+    try:
+        from . import sync as _sync
+        out["market"] = _sync.sync_market_context()
+    except Exception as e:
+        out["market"] = {"stale_fields": ["all"], "error": str(e)[:120]}
     return out
 
 

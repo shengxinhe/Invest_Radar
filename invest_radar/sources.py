@@ -165,3 +165,27 @@ def ensure_defaults():
              lambda: fetcher.get_interactive("000001"), "直连；沪市无数据")
     register("sina_news", "新浪个股新闻",
              lambda: fetcher._fetch_sina_news("600500", limit=5), "直连")
+    # ---- 扩源第一批（2026-12-21 实测）----
+    register("sse_irm", "上交所e互动（沪市）",
+             lambda: fetcher.get_sse_interactive("601318", page_size=5),
+             "直连；uid 经 getCompany.do 查询并缓存")
+    register("em_blocktrade", "东财大宗交易",
+             lambda: fetcher.get_block_trade("600519", page_size=3), em_rl)
+    register("em_survey", "东财机构调研",
+             lambda: fetcher.get_org_survey("002594", page_size=3), em_rl)
+    register("em_holder_change", "东财股东增减持",
+             lambda: fetcher.get_holder_change("600519", page_size=3), em_rl)
+    register("em_forecast", "东财业绩预告/快报",
+             lambda: fetcher.get_earnings_forecast("600519", page_size=3), em_rl)
+    register("em_dividend", "东财分红送转",
+             lambda: fetcher.get_dividend("600519", page_size=3), em_rl)
+    register("em_northbound", "东财北向资金",
+             lambda: fetcher.get_northbound(3), em_rl + "；净买入已停披露")
+    register("em_hot_rank", "东财人气榜",
+             lambda: fetcher.get_hot_rank(page_size=10), em_rl)
+    register("em_macro", "东财宏观实际值",
+             lambda: fetcher.get_macro_latest(), em_rl)
+    register("tencent_overseas", "腾讯海外隔夜",
+             lambda: fetcher.get_overseas(), "批量合并请求")
+    register("sina_futures", "新浪商品期货",
+             lambda: fetcher.get_futures("AU0"), "直连")

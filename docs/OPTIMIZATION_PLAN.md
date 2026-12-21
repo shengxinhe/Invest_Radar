@@ -31,7 +31,23 @@
 
 验收：mock 上游超时/空/限流时 UI 与 AI 上下文显示正确状态；通知 mock webhook 全链路通过。
 
-## 第二阶段：扩源第一批（官方/结构化，低风险）
+## 第二阶段：扩源第一批（官方/结构化，低风险）【已完成 2026-12-21】
+
+实测结论（逐源探针，样本 600519/601318/002594）：
+- 上交所 e 互动 ✅：`ajax/getCompany.do` 查 uid + `ajax/userfeeds.do` 问答 HTML；
+  feeds.do keyword 搜索 500、allcompany 按 code 查无结果，勿用。沪市问答已接入。
+- 东财 datacenter ✅：大宗交易/机构调研/股东增减持/业绩预告/业绩快报/分红送转
+  全部可用，事件类入 Feed（type=event，指纹去重，增减持/业绩分级标色）。
+- 北向资金 ⚠️：`NET_DEAL_AMT` 净买入已停披露恒 null，改用成交额+领涨股口径，不编造。
+- 个股人气榜 ✅：emappdata getAllCurrentList（东财 POST 走 em_post 同一限流）。
+- 宏观 ⚠️：CPI/PPI/PMI/M2/新增贷款最新实际值可用；无免费公布日历/央行公开市场
+  结构化接口，日历用公布规律表+配置文件覆盖（macro.py），晨报标注预估。
+- 海外隔夜 ✅：腾讯 usDJI/usIXIC/usINX/usHXC/whDINIW 可用；fxUSDCNH 无返回，
+  美元人民币用 fxUSDCNY。
+- 商品 ✅：新浪 AU0/SC0/LC0/RB0 与 CU0 同接口，config.COMMODITIES 可配。
+- 市场上下文（北向/海外/商品/宏观）缓存+单源降级，进晨报与 /api/market/context；
+  11 个新源全部注册探针。隔离测试 tests/test_sources_batch1.py 51 项。
+
 
 1. **上交所 e 互动**：补沪市问答缺口（与巨潮互动易对称）。
 2. **东财 datacenter 扩展**：大宗交易、机构调研、股东增减持、业绩预告/快报、

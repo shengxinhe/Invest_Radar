@@ -6,7 +6,8 @@
      也直接返回 total=0（实测"铜价"：带日期=0 / 不带=10460）。必须 isfulltext="true"
      （只搜标题时行业词命中 0）+ 本地按日期过滤，见 websearch._fetch_cninfo_fulltext。
   2. 巨潮互动易只有深市有数据（002594=241 条 / 000001=15 条）；沪市 600500 / 601318
-     恒为 0（沪市问答在上交所 e 互动）。get_interactive 对 6/9 开头直接短路，勿放开。
+     恒为 0。沪市问答走上交所 e 互动（sns.sseinfo.com，2026-12-21 实测接入）：
+     get_interactive 按市场分流，深市巨潮 / 沪市 e 互动，勿让巨潮路径处理沪市。
   3. 个股资讯主力 = 新浪 vCB_AllNewsStock（约 40 条，GBK HTML）；东财 F10 gszx 固定
      10 条且不分页，只做补充，并且必须经 _filter_stock_news 按标的别名过滤——
      F10 会混入 ETF/行业噪声（实测宁德时代首条是"主动ETF"）。
@@ -678,7 +679,7 @@ def get_announcements(code, days=30):
 
 # ---------------- 巨潮互动易（两步） ----------------
 
-def get_interactive(code, page_size=20):
+def _get_cninfo_interactive(code, page_size=20):
     """投资者提问 + 公司回复。第一步 queryKeyboardInfo 拿 orgId，第二步 company/question。
 
     覆盖范围：巨潮互动易只有深市（实测 002594 total=241、000001 total=15；
@@ -686,8 +687,7 @@ def get_interactive(code, page_size=20):
     """
     code = str(code).strip()
     if code.startswith(("6", "9")):
-        _log(f"互动易跳过沪市 {code}（沪市问答走 e 互动，未接入）")
-        return []
+        return []  # 沪市由 get_interactive 分流到上交所 e 互动，巨潮恒为 0 勿白跑
     try:
         r1 = sess_post(
             "https://irm.cninfo.com.cn/newircs/index/queryKeyboardInfo",
@@ -1066,20 +1066,419 @@ _CU_KLINE = ("https://stock2.finance.sina.com.cn/futures/api/jsonp.php/"
 
 
 def get_copper_futures(days=30):
-    """沪铜主连：新浪内盘期货日K（2005 至今）。返回 latest/chg/ma/high_1y。"""
+    """沪铜主连（兼容旧调用）：走 get_futures 通用实现。"""
+    return get_futures("CU0")
+
+
+# ---------------- 东财 POST（与 em_get 同一串行限流） ----------------
+
+def em_post(url, json_body=None, data=None, headers=None, timeout=15, retries=2):
+    """东财串行限流 POST（人气榜等）。与 em_get 共用 _EM_LOCK，不突破 1.2s 间隔。"""
+    h = dict(_EM_HEADERS)
+    if headers:
+        h.update(headers)
+    last_err = None
+    for attempt in range(retries + 1):
+        with _EM_LOCK:
+            wait = _EM_MIN_INTERVAL - (time.time() - _EM_LAST[0])
+            if wait > 0:
+                time.sleep(wait + random.uniform(0.1, 0.4))
+            _EM_LAST[0] = time.time()
+        try:
+            r = EM_SESSION.post(url, json=json_body, data=data, headers=h,
+                                timeout=timeout)
+            r.raise_for_status()
+            return r
+        except Exception as e:
+            last_err = e
+            _log(f"em_post 失败({attempt + 1}/{retries + 1}) {url}: {e}")
+            time.sleep(0.5 + random.random() * 0.5)
+    if last_err:
+        raise last_err
+    raise RuntimeError("em_post 未知错误")
+
+
+# ---------------- 上交所 e 互动（沪市问答，2026-12-21 实测） ----------------
+# 实测：POST ajax/getCompany.do data=<code> 返回 uid（纯数字）；
+# POST ajax/userfeeds.do?typeCode=company&type=11&uid=<uid> 返回 HTML，
+# div.m_feed_txt 问答交替出现，div.m_feed_from 为时间/来源。
+# feeds.do keyword 搜索返回 500、allcompany 按 code 查无结果，均勿用。
+
+_SSE_UID_CACHE = {}
+
+
+def _sse_uid(code):
+    if code in _SSE_UID_CACHE:
+        return _SSE_UID_CACHE[code]
+    r = sess_post("https://sns.sseinfo.com/ajax/getCompany.do",
+                  data={"data": code},
+                  headers={"Referer": "https://sns.sseinfo.com/list/company.do"},
+                  timeout=15)
+    uid = (r.text or "").strip()
+    if not uid.isdigit():
+        return None
+    _SSE_UID_CACHE[code] = uid
+    return uid
+
+
+def parse_sse_feeds(html, code=""):
+    """解析 e 互动 userfeeds HTML → [{time,title,question,answer,...}]（问答配对）。"""
+    if BeautifulSoup is None or not html:
+        return []
+    soup = BeautifulSoup(html, "html.parser")
+    txts = [d.get_text(" ", strip=True)
+            for d in soup.find_all("div", class_="m_feed_txt")]
+    froms = [d.get_text(" ", strip=True)
+             for d in soup.find_all("div", class_="m_feed_from")]
+    out = []
+    for i in range(0, len(txts) - 1, 2):
+        q_raw, a = txts[i], txts[i + 1]
+        # 问题格式：":公司名(601318) 问题正文"
+        q = re.sub(r"^[:：]?\s*[^()（）]{0,20}[（(]\d{6}[)）]\s*", "", q_raw).strip()
+        t = ""
+        if i + 1 < len(froms):
+            m = re.search(r"(\d{4})年(\d{1,2})月(\d{1,2})日\s*(\d{1,2}:\d{2})",
+                          froms[i + 1])
+            if m:
+                t = (f"{m.group(1)}-{int(m.group(2)):02d}-{int(m.group(3)):02d} "
+                     f"{m.group(4)}")
+        if not q and not a:
+            continue
+        out.append({
+            "time": t, "title": (q or a)[:60], "question": q,
+            "answer": a or None, "answerer": "", "summary": a,
+            "source": "上交所e互动",
+            "url": "https://sns.sseinfo.com/company.do?uid="
+                   + str(_SSE_UID_CACHE.get(str(code), "")),
+        })
+    out.sort(key=lambda x: x.get("time") or "", reverse=True)
+    return out
+
+
+def get_sse_interactive(code, page_size=20):
+    """沪市投资者问答（上交所 e 互动）。失败返回 []，由 sync 层降级。"""
+    code = str(code).strip()
     try:
-        r = sess_get(_CU_KLINE, headers={"Referer": "https://finance.sina.com.cn"},
-                     timeout=20)
-        m = re.search(r"\((\[.*\])\)", r.text, re.S)
-        if not m:
-            return None
-        rows = json.loads(m.group(1))
+        uid = _sse_uid(code)
+        if not uid:
+            return []
+        r = sess_post(
+            "https://sns.sseinfo.com/ajax/userfeeds.do",
+            params={"typeCode": "company", "type": "11",
+                    "pageSize": str(page_size), "uid": uid, "page": "1"},
+            headers={"Referer": f"https://sns.sseinfo.com/company.do?uid={uid}"},
+            timeout=15)
+        return parse_sse_feeds(r.text, code)
     except Exception as e:
-        _log(f"沪铜K线失败: {e}")
+        _log(f"上交所e互动失败 {code}: {e}")
+        return []
+
+
+def get_interactive(code, page_size=20):
+    """投资者问答分流：沪市（6/9）→ 上交所 e 互动；深市 → 巨潮互动易。"""
+    code = str(code).strip()
+    if code.startswith(("6", "9")):
+        return get_sse_interactive(code, page_size=page_size)
+    return _get_cninfo_interactive(code, page_size=page_size)
+
+
+# ---------------- 东财 datacenter 扩展（2026-12-21 逐源实测） ----------------
+# 实测可用：RPT_DATA_BLOCKTRADE / RPT_ORG_SURVEY / RPT_SHARE_HOLDER_INCREASE /
+# RPT_PUBLIC_OP_NEWPREDICT / RPT_FCI_PERFORMANCEE / RPT_SHAREBONUS_DET /
+# RPT_MUTUAL_DEAL_HISTORY（NET_DEAL_AMT 已停披露恒 null，用 DEAL_AMT 成交额）/
+# RPT_ECONOMY_CPI|PPI|PMI|CURRENCY_SUPPLY|RMB_LOAN。
+# 全部走 em_datacenter → em_get 串行限流。
+
+def _d10(v):
+    return str(v or "")[:10]
+
+
+def _fnum(v):
+    try:
+        return float(v) if v is not None else None
+    except (TypeError, ValueError):
         return None
 
+
+def get_block_trade(code, page_size=20):
+    """大宗交易明细。金额 DEAL_AMT 单位元，折溢价 PREMIUM_RATIO 为小数。"""
+    code = str(code).strip()
+    rows = em_datacenter("RPT_DATA_BLOCKTRADE",
+                         filter_str=f'(SECURITY_CODE="{code}")',
+                         page_size=page_size, sort_columns="TRADE_DATE")
+    return [{
+        "kind": "block_trade", "date": _d10(r.get("TRADE_DATE")),
+        "price": _fnum(r.get("DEAL_PRICE")),
+        "premium_ratio": _fnum(r.get("PREMIUM_RATIO")),
+        "volume": _fnum(r.get("DEAL_VOLUME")), "amount": _fnum(r.get("DEAL_AMT")),
+        "buyer": r.get("BUYER_NAME") or "", "seller": r.get("SELLER_NAME") or "",
+        "close": _fnum(r.get("CLOSE_PRICE")),
+        "source": "东财大宗交易",
+        "fingerprint": f"block|{_d10(r.get('TRADE_DATE'))}|{r.get('DEAL_PRICE')}"
+                       f"|{r.get('DEAL_VOLUME')}|{r.get('BUYER_NAME')}|{r.get('SELLER_NAME')}",
+    } for r in rows]
+
+
+def get_org_survey(code, page_size=20):
+    """机构调研。600519 实测为空（无记录），002594 有数据——空是合法结果。"""
+    code = str(code).strip()
+    rows = em_datacenter("RPT_ORG_SURVEY",
+                         filter_str=f'(SECURITY_CODE="{code}")',
+                         page_size=page_size, sort_columns="NOTICE_DATE")
+    return [{
+        "kind": "org_survey", "date": _d10(r.get("NOTICE_DATE")),
+        "start": _d10(r.get("RECEIVE_START_DATE")),
+        "end": _d10(r.get("RECEIVE_END_DATE")),
+        "org": r.get("RECEIVE_OBJECT") or "", "way": r.get("RECEIVE_WAY_EXPLAIN") or "",
+        "place": r.get("RECEIVE_PLACE") or "", "num": r.get("NUM"),
+        "content": _strip_html(r.get("CONTENT") or "")[:500],
+        "source": "东财机构调研",
+        "fingerprint": f"survey|{_d10(r.get('NOTICE_DATE'))}|{r.get('RECEIVE_OBJECT')}"
+                       f"|{_d10(r.get('RECEIVE_START_DATE'))}",
+    } for r in rows]
+
+
+def get_holder_change(code, page_size=20):
+    """股东增减持。CHANGE_NUM 单位万股，DIRECTION=增持/减持。"""
+    code = str(code).strip()
+    rows = em_datacenter("RPT_SHARE_HOLDER_INCREASE",
+                         filter_str=f'(SECURITY_CODE="{code}")',
+                         page_size=page_size, sort_columns="END_DATE")
+    return [{
+        "kind": "holder_change", "date": _d10(r.get("NOTICE_DATE") or r.get("END_DATE")),
+        "holder": r.get("HOLDER_NAME") or "", "direction": r.get("DIRECTION") or "",
+        "change_wan": _fnum(r.get("CHANGE_NUM")),
+        "change_ratio": _fnum(r.get("CHANGE_RATE")),
+        "hold_ratio": _fnum(r.get("HOLD_RATIO")),
+        "avg_price": _fnum(r.get("TRADE_AVERAGE_PRICE")),
+        "start": _d10(r.get("START_DATE")), "end": _d10(r.get("END_DATE")),
+        "source": "东财股东增减持",
+        "fingerprint": f"holder|{_d10(r.get('END_DATE'))}|{r.get('HOLDER_NAME')}"
+                       f"|{r.get('DIRECTION')}|{r.get('CHANGE_NUM')}",
+    } for r in rows]
+
+
+def get_earnings_forecast(code, page_size=20):
+    """业绩预告（RPT_PUBLIC_OP_NEWPREDICT）+ 业绩快报（RPT_FCI_PERFORMANCEE）。"""
+    code = str(code).strip()
+    out = []
+    rows = em_datacenter("RPT_PUBLIC_OP_NEWPREDICT",
+                         filter_str=f'(SECURITY_CODE="{code}")',
+                         page_size=page_size, sort_columns="NOTICE_DATE")
+    for r in rows:
+        out.append({
+            "kind": "forecast", "date": _d10(r.get("NOTICE_DATE")),
+            "report_date": _d10(r.get("REPORT_DATE")),
+            "finance": r.get("PREDICT_FINANCE") or "",
+            "type": r.get("PREDICT_TYPE") or "",
+            "content": r.get("PREDICT_CONTENT") or "",
+            "amp_lower": _fnum(r.get("ADD_AMP_LOWER")),
+            "amp_upper": _fnum(r.get("ADD_AMP_UPPER")),
+            "source": "东财业绩预告",
+            "fingerprint": f"forecast|{_d10(r.get('REPORT_DATE'))}"
+                           f"|{r.get('PREDICT_FINANCE_CODE')}|{_d10(r.get('NOTICE_DATE'))}",
+        })
+    rows = em_datacenter("RPT_FCI_PERFORMANCEE",
+                         filter_str=f'(SECURITY_CODE="{code}")',
+                         page_size=page_size, sort_columns="UPDATE_DATE")
+    for r in rows:
+        out.append({
+            "kind": "express", "date": _d10(r.get("NOTICE_DATE") or r.get("UPDATE_DATE")),
+            "report_date": _d10(r.get("REPORT_DATE")),
+            "revenue": _fnum(r.get("TOTAL_OPERATE_INCOME")),
+            "revenue_yoy": _fnum(r.get("YSTZ")),
+            "net_profit": _fnum(r.get("PARENT_NETPROFIT")),
+            "net_profit_yoy": _fnum(r.get("JLRTBZCL")),
+            "eps": _fnum(r.get("BASIC_EPS")), "roe": _fnum(r.get("WEIGHTAVG_ROE")),
+            "source": "东财业绩快报",
+            "fingerprint": f"express|{_d10(r.get('REPORT_DATE'))}"
+                           f"|{_d10(r.get('UPDATE_DATE'))}",
+        })
+    out.sort(key=lambda x: x["date"], reverse=True)
+    return out
+
+
+def get_dividend(code, page_size=20):
+    """分红送转方案。PRETAX_BONUS_RMB 为每 10 股派现（元）。"""
+    code = str(code).strip()
+    rows = em_datacenter("RPT_SHAREBONUS_DET",
+                         filter_str=f'(SECURITY_CODE="{code}")',
+                         page_size=page_size, sort_columns="PLAN_NOTICE_DATE")
+    return [{
+        "kind": "dividend", "date": _d10(r.get("PLAN_NOTICE_DATE") or r.get("NOTICE_DATE")),
+        "report_date": _d10(r.get("REPORT_DATE")),
+        "plan": r.get("IMPL_PLAN_PROFILE") or "",
+        "progress": r.get("ASSIGN_PROGRESS") or "",
+        "bonus_rmb_10": _fnum(r.get("PRETAX_BONUS_RMB")),
+        "record_date": _d10(r.get("EQUITY_RECORD_DATE")),
+        "ex_date": _d10(r.get("EX_DIVIDEND_DATE")),
+        "source": "东财分红送转",
+        "fingerprint": f"dividend|{_d10(r.get('REPORT_DATE'))}"
+                       f"|{_d10(r.get('PLAN_NOTICE_DATE'))}|{r.get('IMPL_PLAN_PROFILE')}",
+    } for r in rows]
+
+
+def get_northbound(days=10):
+    """北向资金（沪股通 001 + 深股通 003）。实测 NET_DEAL_AMT 已停披露恒 null，
+    以 DEAL_AMT 成交额（亿元）+ 领涨股为口径，不编造净买入。"""
+    out = {}
+    for mtype, label in (("001", "沪股通"), ("003", "深股通")):
+        rows = em_datacenter("RPT_MUTUAL_DEAL_HISTORY",
+                             filter_str=f'(MUTUAL_TYPE="{mtype}")',
+                             page_size=max(1, int(days or 10)),
+                             sort_columns="TRADE_DATE")
+        out[label] = [{
+            "date": _d10(r.get("TRADE_DATE")),
+            "deal_amt_yi": _fnum(r.get("DEAL_AMT")),
+            "net_amt_yi": _fnum(r.get("NET_DEAL_AMT")),
+            "quota_text": r.get("QUOTA_BALANCE_TEXT") or "",
+            "lead_stock": r.get("LEAD_STOCKS_NAME") or "",
+            "lead_pct": _fnum(r.get("LS_CHANGE_RATE")),
+            "index_close": _fnum(r.get("INDEX_CLOSE_PRICE")),
+            "index_pct": _fnum(r.get("INDEX_CHANGE_RATE")),
+        } for r in rows]
+    return out
+
+
+_HOT_RANK_PAYLOAD = {"appId": "appId01",
+                     "globalId": "786e4c21-70dc-435a-93bb-38", "marketType": ""}
+
+
+def get_hot_rank(page_size=100):
+    """东财个股人气榜（emappdata，实测可用）。返回 [{code,rank,his_rank}]。"""
+    try:
+        r = em_post("https://emappdata.eastmoney.com/stockrank/getAllCurrentList",
+                    json_body={**_HOT_RANK_PAYLOAD, "pageNo": 1,
+                               "pageSize": int(page_size or 100)},
+                    headers={"Referer": "https://guba.eastmoney.com/rank/"})
+        data = (r.json() or {}).get("data") or []
+    except Exception as e:
+        _log(f"人气榜失败: {e}")
+        return []
+    out = []
+    for it in data:
+        sc = str(it.get("sc") or "")
+        out.append({"code": sc[2:] if len(sc) > 2 else sc,
+                    "market": sc[:2], "rank": it.get("rk"),
+                    "his_rank": it.get("hisRc")})
+    return out
+
+
+def get_hot_rank_of(code, page_size=200):
+    """某只票在人气榜的位置（不在榜内返回 None）。"""
+    code = str(code).strip()
+    for it in get_hot_rank(page_size=page_size):
+        if it["code"] == code:
+            return it
+    return None
+
+
+_MACRO_REPORTS = {
+    "cpi": ("RPT_ECONOMY_CPI", "CPI"),
+    "ppi": ("RPT_ECONOMY_PPI", "PPI"),
+    "pmi": ("RPT_ECONOMY_PMI", "PMI"),
+    "m2": ("RPT_ECONOMY_CURRENCY_SUPPLY", "货币供应"),
+    "loan": ("RPT_ECONOMY_RMB_LOAN", "新增人民币贷款"),
+}
+
+
+def get_macro_latest():
+    """宏观最新实际值（东财 datacenter 实测可用）：CPI/PPI/PMI/M2/新增贷款。
+    REPORT_DATE 为数据所属期（月初），非公布日；公布日历见 macro.py。"""
+    out = {}
+    for key, (rep, label) in _MACRO_REPORTS.items():
+        rows = em_datacenter(rep, page_size=2, sort_columns="REPORT_DATE")
+        if not rows:
+            continue
+        r, prev = rows[0], (rows[1] if len(rows) > 1 else {})
+        item = {"label": label, "period": r.get("TIME") or _d10(r.get("REPORT_DATE")),
+                "report_date": _d10(r.get("REPORT_DATE"))}
+        if key == "cpi":
+            item.update(value=_fnum(r.get("NATIONAL_SAME")), unit="%",
+                        prev=_fnum(prev.get("NATIONAL_SAME")))
+        elif key == "ppi":
+            item.update(value=_fnum(r.get("BASE_SAME")), unit="%",
+                        prev=_fnum(prev.get("BASE_SAME")))
+        elif key == "pmi":
+            item.update(value=_fnum(r.get("MAKE_INDEX")), unit="",
+                        prev=_fnum(prev.get("MAKE_INDEX")),
+                        non_mfg=_fnum(r.get("NMAKE_INDEX")))
+        elif key == "m2":
+            item.update(value=_fnum(r.get("BASIC_CURRENCY_SAME")), unit="%",
+                        prev=_fnum(prev.get("BASIC_CURRENCY_SAME")),
+                        m1_same=_fnum(r.get("CURRENCY_SAME")))
+        elif key == "loan":
+            item.update(value=_fnum(r.get("RMB_LOAN")), unit="亿元",
+                        prev=_fnum(prev.get("RMB_LOAN")))
+        out[key] = item
+    return out
+
+
+# ---------------- 海外隔夜（腾讯，2026-12-21 实测代码） ----------------
+# 实测可用：usDJI/usIXIC/usINX/usHXC（73 字段，pct=vals[32]，time=vals[30]）；
+# whDINIW 美元指数 / fxUSDCNY 美元人民币（短格式，pct=vals[13]，time=vals[5]）。
+# fxUSDCNH 无返回，离岸人民币以 fxUSDCNY 近似并标注。
+
+_OVERSEAS_CODES = [
+    ("usDJI", "道琼斯"), ("usIXIC", "纳斯达克"), ("usINX", "标普500"),
+    ("usHXC", "纳斯达克中国金龙"), ("whDINIW", "美元指数"),
+    ("fxUSDCNY", "美元/人民币"),
+]
+
+
+def parse_tencent_overseas(raw):
+    """解析 qt.gtimg.cn 批量返回（海外指数/汇率混合格式）。"""
+    out = []
+    labels = dict(_OVERSEAS_CODES)
+    for line in (raw or "").split(";"):
+        line = line.strip()
+        if "=" not in line:
+            continue
+        key, _, val = line.partition("=")
+        sym = key.replace("v_", "").strip()
+        vals = val.strip().strip('"').split("~")
+        if len(vals) < 14:
+            continue
+        def f(i):
+            try:
+                return float(vals[i]) if vals[i] else None
+            except (ValueError, IndexError):
+                return None
+        if len(vals) >= 53:      # 美股指数长格式
+            pct, t = f(32), vals[30]
+        else:                    # 外汇/美元指数短格式
+            pct, t = f(13), vals[5]
+        out.append({"symbol": sym, "name": labels.get(sym) or vals[1],
+                    "price": f(3), "pct": pct, "time": t, "source": "腾讯行情"})
+    return out
+
+
+def get_overseas(codes=None):
+    """海外隔夜：美股三大指数 + 金龙指数 + 美元指数 + 美元人民币。"""
+    syms = codes or [c for c, _ in _OVERSEAS_CODES]
+    url = "https://qt.gtimg.cn/q=" + ",".join(syms)
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": UA})
+        raw = urllib.request.urlopen(req, timeout=10).read().decode(
+            "gbk", errors="ignore")
+        return parse_tencent_overseas(raw)
+    except Exception as e:
+        _log(f"海外隔夜失败: {e}")
+        return []
+
+
+# ---------------- 商品期货扩展（新浪内盘，2026-12-21 实测） ----------------
+# 实测可用：AU0 黄金 / SC0 原油 / LC0 碳酸锂 / RB0 螺纹钢（与 CU0 同接口）。
+
+FUTURES_SYMBOLS = {
+    "CU0": "沪铜", "AU0": "沪金", "SC0": "原油",
+    "LC0": "碳酸锂", "RB0": "螺纹钢",
+}
+
+
+def parse_sina_futures(rows):
     closes, dates = [], []
-    for x in rows:
+    for x in rows or []:
         try:
             closes.append(float(x["c"]))
             dates.append(str(x.get("d") or "")[:10])
@@ -1087,7 +1486,6 @@ def get_copper_futures(days=30):
             continue
     if len(closes) < 21:
         return None
-
     latest = closes[-1]
 
     def chg(n):
@@ -1099,10 +1497,41 @@ def get_copper_futures(days=30):
     ma60 = sum(closes[-60:]) / 60 if len(closes) >= 60 else ma20
     year = closes[-250:] if len(closes) >= 250 else closes
     return {
-        "date": dates[-1] if dates else "",
-        "latest": latest,
+        "date": dates[-1] if dates else "", "latest": latest,
         "chg_1d": chg(1), "chg_5d": chg(5), "chg_20d": chg(20),
-        "ma20": round(ma20), "ma60": round(ma60),
-        "high_1y": max(year), "low_1y": min(year),
-        "bars": len(closes),
+        "ma20": round(ma20, 2), "ma60": round(ma60, 2),
+        "high_1y": max(year), "low_1y": min(year), "bars": len(closes),
     }
+
+
+def get_futures(symbol):
+    """新浪内盘期货主连日K 汇总（CU0/AU0/SC0/LC0/RB0 同接口）。"""
+    symbol = str(symbol).strip().upper()
+    url = ("https://stock2.finance.sina.com.cn/futures/api/jsonp.php/"
+           f"var%20_x=/InnerFuturesNewService.getDailyKLine?symbol={symbol}")
+    try:
+        r = sess_get(url, headers={"Referer": "https://finance.sina.com.cn"},
+                     timeout=20)
+        m = re.search(r"\((\[.*\])\)", r.text, re.S)
+        if not m:
+            return None
+        res = parse_sina_futures(json.loads(m.group(1)))
+        if res:
+            res.update(symbol=symbol, name=FUTURES_SYMBOLS.get(symbol, symbol),
+                       source="新浪期货")
+        return res
+    except Exception as e:
+        _log(f"期货K线失败 {symbol}: {e}")
+        return None
+
+
+def get_commodities(symbols=None):
+    """商品组合：默认铜/金/原油/碳酸锂/螺纹钢（config.COMMODITIES 可配）。"""
+    if symbols is None:
+        symbols = getattr(config, "COMMODITIES", None) or list(FUTURES_SYMBOLS)
+    out = {}
+    for sym in symbols:
+        res = get_futures(sym)
+        if res:
+            out[sym] = res
+    return out

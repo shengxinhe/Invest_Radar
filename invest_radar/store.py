@@ -1203,6 +1203,8 @@ TTL = {
     "news": 30 * 60,
     "report": 6 * 3600,
     "chip": 6 * 3600,
+    "event": 6 * 3600,
+    "market": 30 * 60,
     "kline_day": 6 * 3600,
     "kline_week": 6 * 3600,
     "kline_month": 6 * 3600,

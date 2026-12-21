@@ -292,11 +292,41 @@ async def api_ai_daily_brief():
     b = await asyncio.to_thread(watcher.make_daily_brief)
 
     lines_in = []
+    mk = b.get("market") or {}
+    if mk:
+        ov = "；".join(f"{x.get('name')} {x.get('price')}（{x.get('pct')}%）"
+                       for x in (mk.get("overseas") or []) if x.get("price"))
+        if ov:
+            lines_in.append(f"海外隔夜：{ov}")
+        nb = mk.get("northbound") or {}
+        nb_txt = "；".join(
+            f"{k}成交{(v[0].get('deal_amt_yi') if v else None)}亿"
+            f" 领涨{(v[0].get('lead_stock') if v else '')}"
+            for k, v in nb.items() if v)
+        if nb_txt:
+            lines_in.append(f"北向资金（净买入已停披露，看成交额）：{nb_txt}")
+        cm = mk.get("commodities") or {}
+        cm_txt = "；".join(f"{v.get('name')} {v.get('latest')}（1日{v.get('chg_1d')}%）"
+                           for v in cm.values())
+        if cm_txt:
+            lines_in.append(f"商品期货：{cm_txt}")
+        ml = mk.get("macro_latest") or {}
+        ml_txt = "；".join(f"{v.get('label')} {v.get('value')}{v.get('unit', '')}"
+                           f"（{v.get('period')}）" for v in ml.values())
+        if ml_txt:
+            lines_in.append(f"宏观最新：{ml_txt}")
+        ev = mk.get("macro_events") or []
+        if ev:
+            lines_in.append("未来两周宏观公布：" + "；".join(
+                f"{e.get('date')} {e.get('name')}"
+                f"{'（预估）' if e.get('estimated') else ''}" for e in ev[:6]))
+        if mk.get("stale_fields"):
+            lines_in.append(f"（市场数据缺失/过期字段：{mk['stale_fields']}，勿编造）")
     for s in b["stocks"]:
         q = s.get("price")
         lines_in.append(f"{s['name']}（{s['code']}）现价{q}，"
                         f"PE={s.get('pe')} PB={s.get('pb')}，thesis：{s['thesis']}")
-        for label in ("公告", "新闻", "互动", "研报"):
+        for label in ("公告", "新闻", "互动", "研报", "事件"):
             for it in s.get(label) or []:
                 mark = "⚠" if it["level"] == "risk" else ("✓" if it["level"] == "positive" else "")
                 lines_in.append(f"  {label}{mark}: {it['title'][:60]}")

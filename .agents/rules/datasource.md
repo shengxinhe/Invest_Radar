@@ -35,8 +35,12 @@ payload = {"searchkey": "铜价", "isfulltext": "true",
 | 600500 | 沪主板 | **0** |
 | 601318 | 沪主板 | **0** |
 
-沪市问答在上交所 e 互动（`sns.sseinfo.com`），目前未接入。`fetcher.get_interactive`
-对 `6`/`9` 开头直接 `return []`，**不要去掉这段短路**——否则每次同步都白跑两次 HTTP。
+沪市问答在上交所 e 互动（`sns.sseinfo.com`），2026-12-21 已接入：
+`fetcher.get_interactive` 按市场分流（沪市 e 互动 / 深市巨潮），巨潮路径对
+`6`/`9` 开头的短路**不要去掉**——否则每次同步都白跑两次 HTTP。
+e 互动正确路径：POST `ajax/getCompany.do`（data=代码）拿 uid →
+POST `ajax/userfeeds.do?typeCode=company&type=11&uid=` 解析问答 HTML。
+`ajax/feeds.do` keyword 搜索返回 500、`allcompany.do` 按 code 查无结果，勿用。
 
 ## 3. 个股资讯的分工
 

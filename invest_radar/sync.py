@@ -15,7 +15,7 @@
 from datetime import datetime
 from concurrent.futures import ThreadPoolExecutor
 
-from . import analyzer, fetcher, sources, store
+from . import analyzer, fetcher, macro, sources, store
 
 
 def _ts(dt_str, fmt="%Y-%m-%d"):
@@ -148,6 +148,127 @@ def sync_irm(code, irm):
     return _upsert_and_mark(f"qa:{code}", items)
 
 
+
+# ---------------- 事件类（扩源第一批：大宗/调研/增减持/业绩/分红） ----------------
+
+_EVENT_LEVEL = {
+    # kind -> level 判定函数（item -> risk/positive/neutral）
+    "holder_change": lambda it: ("risk" if it.get("direction") == "减持"
+                                 else "positive" if it.get("direction") == "增持"
+                                 else "neutral"),
+    "forecast": lambda it: ("positive" if any(k in (it.get("type") or "")
+                                              for k in ("预增", "略增", "扭亏", "续盈"))
+                            else "risk" if any(k in (it.get("type") or "")
+                                               for k in ("预减", "略减", "首亏", "续亏", "预亏"))
+                            else "neutral"),
+}
+
+
+def _event_title(it):
+    k = it.get("kind")
+    if k == "block_trade":
+        prem = it.get("premium_ratio")
+        prem_txt = f"{prem * 100:+.1f}%" if isinstance(prem, (int, float)) else ""
+        amt = it.get("amount")
+        amt_txt = f"{amt / 1e4:.0f}万元" if isinstance(amt, (int, float)) else ""
+        return f"大宗交易 {amt_txt} 折溢价{prem_txt} 买方:{it.get('buyer', '')[:18]}"
+    if k == "org_survey":
+        return f"机构调研：{it.get('org', '')}（{it.get('way', '')}）"
+    if k == "holder_change":
+        return (f"{it.get('holder', '')}{it.get('direction', '')} "
+                f"{abs(it.get('change_wan') or 0):.1f}万股")
+    if k == "forecast":
+        return f"业绩预告[{it.get('type', '')}] {it.get('finance', '')}：{it.get('content', '')[:60]}"
+    if k == "express":
+        return (f"业绩快报 营收同比{it.get('revenue_yoy')}% "
+                f"净利同比{it.get('net_profit_yoy')}%")
+    if k == "dividend":
+        return f"分红送转：{it.get('plan', '')}（{it.get('progress', '')}）"
+    return str(it.get("kind") or "事件")
+
+
+def sync_events(code, events):
+    """事件类词条入库（type='event'，去重靠 fingerprint 作 source_id）。"""
+    if not events:
+        return 0, 0
+    items = []
+    for it in events:
+        level_fn = _EVENT_LEVEL.get(it.get("kind"))
+        items.append({
+            "code": code, "type": "event",
+            "source_id": it.get("fingerprint") or _event_title(it),
+            "title": _event_title(it), "url": "",
+            "published_at": _ts(it.get("date")),
+            "content": " ".join(f"{k}={v}" for k, v in it.items()
+                                if k not in ("kind", "fingerprint") and v not in (None, "")),
+            "level": level_fn(it) if level_fn else "neutral",
+        })
+    return _upsert_and_mark(f"event:{code}", items)
+
+
+# ---------------- 市场上下文（北向/海外/商品/宏观，晨报用） ----------------
+
+_MARKET_CTX_KEY = "market:context"
+_MARKET_CTX_META = "market_context_json"
+
+
+def _load_market_ctx_cache():
+    import json as _json
+    row = store.conn().execute(
+        "SELECT v FROM meta WHERE k=?", (_MARKET_CTX_META,)).fetchone()
+    if row:
+        try:
+            return _json.loads(row["v"])
+        except Exception:
+            return None
+    return None
+
+
+def sync_market_context(force=False):
+    """抓北向/海外/商品/宏观实际值+日历，缓存到 meta；单源失败保留旧值标 stale。
+    返回 dict（晨报/市场概览直接用）。TTL 走 store.need_refresh('marketctx')。"""
+    import json as _json
+    cached = _load_market_ctx_cache()
+    if cached and not force and not store.need_refresh(_MARKET_CTX_KEY):
+        return cached
+    ctx = dict(cached or {})
+    stale = []
+    jobs = [
+        ("northbound", "em_northbound", lambda: fetcher.get_northbound(5)),
+        ("overseas", "tencent_overseas", lambda: fetcher.get_overseas()),
+        ("commodities", "sina_futures", lambda: fetcher.get_commodities()),
+        ("macro_latest", "em_macro", lambda: fetcher.get_macro_latest()),
+    ]
+    for field, src, fn in jobs:
+        try:
+            v = fn()
+            if v:
+                ctx[field] = v
+                sources.record_result(src, True)
+            else:
+                stale.append(field)
+                sources.record_result(src, False, "empty")
+        except Exception as e:
+            stale.append(field)
+            sources.record_result(src, False, e)
+    ctx["macro_events"] = macro.upcoming_events(14)
+    ctx["stale_fields"] = stale
+    ctx["ts"] = store.now()
+    if stale and len(stale) == len(jobs):
+        store.mark_failed(_MARKET_CTX_KEY, "all market context sources empty",
+                          source="em_northbound")
+        if cached:
+            cached["stale_fields"] = stale
+            return cached
+    else:
+        store.mark_fetched(_MARKET_CTX_KEY, source="em_northbound")
+    c = store.conn()
+    c.execute("INSERT OR REPLACE INTO meta(k,v) VALUES(?,?)",
+              (_MARKET_CTX_META, _json.dumps(ctx, ensure_ascii=False)))
+    c.commit()
+    return ctx
+
+
 # ---------------- 全量同步 ----------------
 
 def _fetch_quote(code):
@@ -185,7 +306,12 @@ def sync_all(code, stock=None, progress=None):
                   "龙虎榜": (f"chip:{code}", "em_news"),
                   "解禁": (f"chip:{code}", "em_news"),
                   "两融": (f"chip:{code}", "em_news"),
-                  "股东": (f"chip:{code}", "em_news")}
+                  "股东": (f"chip:{code}", "em_news"),
+                  "大宗交易": (f"event:{code}", "em_blocktrade"),
+                  "机构调研": (f"event:{code}", "em_survey"),
+                  "增减持": (f"event:{code}", "em_holder_change"),
+                  "业绩": (f"event:{code}", "em_forecast"),
+                  "分红": (f"event:{code}", "em_dividend")}
 
     def step(name, fn, fmt=None):
         if progress:
@@ -242,7 +368,9 @@ def sync_all(code, stock=None, progress=None):
                 fkey = {"quote": f"quote:{code}", "kline": f"kline:{code}:day",
                         "notices": f"notice:{code}", "irm": f"qa:{code}"}[key]
                 src = {"quote": "tencent_quote", "kline": "tencent_quote",
-                       "notices": "cninfo_notice", "irm": "cninfo_irm"}[key]
+                       "notices": "cninfo_notice",
+                       "irm": "sse_irm" if str(code).startswith(("6", "9"))
+                       else "cninfo_irm"}[key]
                 store.mark_failed(fkey, e, source=src)
                 sources.record_result(src, False, e)
                 if progress:
@@ -297,6 +425,19 @@ def sync_all(code, stock=None, progress=None):
                                 lambda v: f"{len(v)}条") or []
     res["raw"]["holders"] = step("股东", lambda: fetcher.get_holders(code),
                                  lambda v: f"{len(v)}期") or []
+
+    # 事件类（扩源第一批）：东财串行，逐源失败不影响其余
+    events = []
+    for name, fn in (("大宗交易", fetcher.get_block_trade),
+                     ("机构调研", fetcher.get_org_survey),
+                     ("增减持", fetcher.get_holder_change),
+                     ("业绩", fetcher.get_earnings_forecast),
+                     ("分红", fetcher.get_dividend)):
+        rows = step(name, lambda fn=fn: fn(code), lambda v: f"{len(v)}条") or []
+        events.extend(rows)
+        res["raw"][name] = rows
+    res["new"]["event"] = sync_events(code, events)[0]
+    res["raw"]["events"] = events
 
     return res
 
