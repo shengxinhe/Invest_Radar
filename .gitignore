@@ -12,6 +12,11 @@
 data/
 !data/.gitkeep
 out/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
 *.log
 *.err
 *.out
@@ -32,12 +37,21 @@ invest_radar/monitor_*.py
 *.bak-*
 *.orig
 *.tmp
+.backup-broken-*/
 
 # ============ 依赖与构建 ============
+.venv/
+venv/
 __pycache__/
 *.pyc
 *.pyo
 node_modules/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+.vite/
 dist/
 web_build/assets/
 
@@ -74,3 +88,6 @@ landing/
 .agents/scripts/
 .agents/tmp_tasks.json
 .agents/deepseek_trace.md
+.agents/skills/
+.agents/rules/hybrid.md
+.antigravityignore

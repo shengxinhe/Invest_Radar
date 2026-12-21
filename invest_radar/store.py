@@ -59,8 +59,23 @@ CREATE TABLE IF NOT EXISTS stock (
 );
 
 CREATE VIRTUAL TABLE IF NOT EXISTS stock_fts USING fts5(
-  code, name, pinyin, concepts, content='stock', content_rowid='rowid'
+  code, name, pinyin, concepts, tokenize='trigram',
+  content='stock', content_rowid='rowid'
 );
+CREATE TRIGGER IF NOT EXISTS trg_stock_ai AFTER INSERT ON stock BEGIN
+  INSERT INTO stock_fts(rowid, code, name, pinyin, concepts)
+  VALUES (new.rowid, new.code, new.name, new.pinyin, new.concepts);
+END;
+CREATE TRIGGER IF NOT EXISTS trg_stock_ad AFTER DELETE ON stock BEGIN
+  INSERT INTO stock_fts(stock_fts, rowid, code, name, pinyin, concepts)
+  VALUES ('delete', old.rowid, old.code, old.name, old.pinyin, old.concepts);
+END;
+CREATE TRIGGER IF NOT EXISTS trg_stock_au AFTER UPDATE ON stock BEGIN
+  INSERT INTO stock_fts(stock_fts, rowid, code, name, pinyin, concepts)
+  VALUES ('delete', old.rowid, old.code, old.name, old.pinyin, old.concepts);
+  INSERT INTO stock_fts(rowid, code, name, pinyin, concepts)
+  VALUES (new.rowid, new.code, new.name, new.pinyin, new.concepts);
+END;
 
 -- 单用户模式：数据统一归属 uid=1。历史上 app_user/app_session 支撑多用户
 -- 登录（M8），现已移除登录；旧库里的这两张表不再使用、无害留存，
@@ -112,8 +127,22 @@ CREATE INDEX IF NOT EXISTS idx_entry_level
   ON entry(level, published_at DESC);
 
 CREATE VIRTUAL TABLE IF NOT EXISTS entry_fts USING fts5(
-  title, content, content='entry', content_rowid='rowid'
+  title, content, tokenize='trigram', content='entry', content_rowid='rowid'
 );
+CREATE TRIGGER IF NOT EXISTS trg_entry_ai AFTER INSERT ON entry BEGIN
+  INSERT INTO entry_fts(rowid, title, content)
+  VALUES (new.rowid, new.title, new.content);
+END;
+CREATE TRIGGER IF NOT EXISTS trg_entry_ad AFTER DELETE ON entry BEGIN
+  INSERT INTO entry_fts(entry_fts, rowid, title, content)
+  VALUES ('delete', old.rowid, old.title, old.content);
+END;
+CREATE TRIGGER IF NOT EXISTS trg_entry_au AFTER UPDATE ON entry BEGIN
+  INSERT INTO entry_fts(entry_fts, rowid, title, content)
+  VALUES ('delete', old.rowid, old.title, old.content);
+  INSERT INTO entry_fts(rowid, title, content)
+  VALUES (new.rowid, new.title, new.content);
+END;
 
 -- M8: 一条词条可存 N 个用户各自的解读
 CREATE TABLE IF NOT EXISTS entry_ai (

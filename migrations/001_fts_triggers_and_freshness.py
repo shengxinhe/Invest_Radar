@@ -9,16 +9,24 @@ FTS 分词器决策（实测 2026-11-17，SQLite 3.49.1）：
 """
 DESCRIPTION = "fts trigram rebuild + sync triggers + fetch_log freshness"
 
-upgrade_sql = """
--- ============ fetch_log 新鲜度字段 ============
-ALTER TABLE fetch_log ADD COLUMN source TEXT DEFAULT '';
-ALTER TABLE fetch_log ADD COLUMN status TEXT DEFAULT 'ok';
-ALTER TABLE fetch_log ADD COLUMN error TEXT DEFAULT '';
-"""
+# fetch_log 新鲜度字段：新库的 store.SCHEMA 已含这三列，旧库没有。
+# 逐列检查再 ALTER，保证空库/旧库都幂等（SQLite 不支持 ADD COLUMN IF NOT EXISTS）。
+_FETCH_LOG_COLUMNS = [
+    ("source", "TEXT DEFAULT ''"),
+    ("status", "TEXT DEFAULT 'ok'"),
+    ("error", "TEXT DEFAULT ''"),
+]
+
+
+def _add_missing_columns(c, table, columns):
+    existing = {r[1] for r in c.execute(f"PRAGMA table_info({table})").fetchall()}
+    for name, decl in columns:
+        if name not in existing:
+            c.execute(f"ALTER TABLE {table} ADD COLUMN {name} {decl}")
 
 
 def upgrade(c):
-    c.executescript(upgrade_sql)
+    _add_missing_columns(c, "fetch_log", _FETCH_LOG_COLUMNS)
 
     # ---- entry_fts 重建为 trigram（虚拟表，业务数据不动）----
     c.executescript("""

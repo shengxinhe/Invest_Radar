@@ -143,7 +143,7 @@ async def api_entry_ai(eid: str, force: bool = False):
                                  headers=sse.SSE_HEADERS)
 
     if not llm.available():
-        fail("LLM 未配置：在 .env 填入 DEEPSEEK_API_KEY 后重启", 503)
+        fail("LLM 未配置：请在「我的设置」填写 DeepSeek Key，或在 .env 设置 DEEPSEEK_API_KEY 后重启服务", 503)
 
     async def gen():
         messages = prompts.entry_messages(stock, e, e.get("content"),
@@ -194,7 +194,7 @@ async def api_entry_chat(eid: str, body: ChatIn):
     if not e:
         fail("词条不存在", 404)
     if not llm.available():
-        fail("LLM 未配置", 503)
+        fail("LLM 未配置：请在「我的设置」填写 DeepSeek Key，或在 .env 设置 DEEPSEEK_API_KEY 后重启服务", 503)
 
     scope = f"entry:{eid}"
     store.add_chat(scope, "user", body.question)
@@ -236,7 +236,7 @@ async def api_ai_batch(body: BatchIn):
     if not body.entry_ids:
         fail("entry_ids 为空")
     if not llm.available():
-        fail("LLM 未配置", 503)
+        fail("LLM 未配置：请在「我的设置」填写 DeepSeek Key，或在 .env 设置 DEEPSEEK_API_KEY 后重启服务", 503)
 
     entries = []
     code = None
@@ -288,7 +288,7 @@ async def api_daily():
 async def api_ai_daily_brief():
     """M2 AI 晨报：异步流式 + 存档"""
     if not llm.available():
-        fail("LLM 未配置", 503)
+        fail("LLM 未配置：请在「我的设置」填写 DeepSeek Key，或在 .env 设置 DEEPSEEK_API_KEY 后重启服务", 503)
     b = await asyncio.to_thread(watcher.make_daily_brief)
 
     lines_in = []
@@ -355,7 +355,7 @@ async def api_ai_today_focus():
     依据：近 24h 词条（风险优先）+ 关注池行情。无数据时明确拒绝生成。
     """
     if not llm.available():
-        fail("LLM 未配置", 503)
+        fail("LLM 未配置：请在「我的设置」填写 DeepSeek Key，或在 .env 设置 DEEPSEEK_API_KEY 后重启服务", 503)
 
     c = store.conn()
     # 窗口：优先近 24h；不足 2 条时自动放宽到 7 天（避免收盘后永远无内容）
@@ -441,7 +441,7 @@ async def api_ai_global(body: GlobalChatIn):
     多轮对话存 chat 表（scope=global）。
     """
     if not llm.available():
-        fail("LLM 未配置", 503)
+        fail("LLM 未配置：请在「我的设置」填写 DeepSeek Key，或在 .env 设置 DEEPSEEK_API_KEY 后重启服务", 503)
     q = (body.question or "").strip()
     if not q:
         fail("问题不能为空")
@@ -523,7 +523,7 @@ async def api_stock_debate(code: str):
     三阶段 SSE，全部引用已抓数据（公告/研报/互动/行情），可选外部检索补充。
     """
     if not llm.available():
-        fail("LLM 未配置", 503)
+        fail("LLM 未配置：请在「我的设置」填写 DeepSeek Key，或在 .env 设置 DEEPSEEK_API_KEY 后重启服务", 503)
     stock = store.get_watch(code) or store.get_stock(code) or {"code": code, "name": code}
     if "tags" not in stock:
         stock["tags"] = []
@@ -706,7 +706,7 @@ async def api_monthly_review(body: dict):
     body: {code: "000001", period: "2026-11"}
     """
     if not llm.available():
-        fail("LLM 未配置", 503)
+        fail("LLM 未配置：请在「我的设置」填写 DeepSeek Key，或在 .env 设置 DEEPSEEK_API_KEY 后重启服务", 503)
     code = body.get("code", "")
     period = body.get("period") or datetime.now().strftime("%Y-%m")
     if not code:
@@ -797,7 +797,8 @@ async def api_monthly_review(body: dict):
 @router.get("/api/ai/status")
 def api_ai_status():
     """1.0 兼容端点：该用户是否已配 Key"""
-    return ok({"available": llm.available(), "prompt_version": llm.PROMPT_VERSION})
+    return ok({"available": llm.available(), "key_source": llm.key_source(),
+               "prompt_version": llm.PROMPT_VERSION})
 
 
 @router.get("/api/ai/usage")

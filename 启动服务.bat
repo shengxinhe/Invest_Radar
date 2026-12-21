@@ -7,16 +7,17 @@ echo ================================================
 echo.
 echo   本机访问:  http://127.0.0.1:8000
 echo.
-echo   手机访问有两种方式（见 README）：
-echo     1) 局域网:  http://^<本机内网IP^>:8000
-echo     2) 外网:    用自己的 Tailscale（tailscale serve --bg 8000）
+echo   手机访问: 用自己的 Tailscale（tailscale serve --bg 8000）
+echo   服务免登录，只监听 127.0.0.1，不要暴露到局域网/公网。
 echo.
 
-REM 端口占用检查
-for /f "tokens=5" %%a in ('netstat -ano ^| findstr ":8000" ^| findstr "LISTENING"') do (
-    echo [WARN] 端口 8000 被 PID %%a 占用，正在清理...
-    taskkill /F /PID %%a >nul 2>&1
-    timeout /t 2 >nul
+REM 端口占用检查：只提示，绝不自动杀进程（避免误杀其它程序）
+netstat -ano | findstr ":8000" | findstr "LISTENING" >nul
+if not errorlevel 1 (
+    echo [ERROR] 端口 8000 已被占用。可能是投资雷达已在运行，
+    echo         或其它程序占用了该端口。请先确认并手动关闭，再重新启动。
+    pause
+    exit /b 1
 )
 
 python -m uvicorn server.main:app --host 127.0.0.1 --port 8000

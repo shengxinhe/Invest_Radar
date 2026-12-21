@@ -4,7 +4,8 @@ M2 · DeepSeek 客户端（异步版）
 - httpx.AsyncClient：不阻塞 FastAPI 事件循环
 - 模块级复用连接池（懒加载），降低 TTFT
 - 并发限制（信号量）、超时、取消、错误分类、token 统计
-- Key 只从服务端 .env 读取
+- Key 来源（统一口径，见 current_key）：设置页存入 DB 的密文优先，
+  其次回退到环境变量 DEEPSEEK_API_KEY（.env）；两者都没有则 AI 不可用
 """
 import asyncio
 import json
@@ -118,9 +119,22 @@ def _valid(key: str) -> bool:
             and all(ord(ch) < 128 for ch in k))
 
 
+def _env_key() -> str:
+    """环境变量里的 Key（.env 由 load_env/load_dotenv 注入 os.environ）。
+
+    每次现读 os.environ，而不是用 import 时的 API_KEY 快照，
+    这样测试/部署注入的环境变量也能生效。
+    """
+    k = (os.environ.get("DEEPSEEK_API_KEY") or API_KEY or "").strip()
+    return k if _valid(k) else ""
+
+
 def current_key(uid: int | None = None) -> str:
     """
-    单用户模式：取 uid=1 配置的 Key；没有则返回空。
+    单用户模式下取 DeepSeek Key，优先级：
+    1. 设置页存入 DB 的密文（usersecret，Fernet 解密）
+    2. 环境变量 DEEPSEEK_API_KEY（.env 兜底）
+    都没有/不合法则返回空串，调用方据此返回 503。
     uid 参数保留以兼容旧调用（后台任务等），恒定单用户。
     """
     try:
@@ -132,7 +146,18 @@ def current_key(uid: int | None = None) -> str:
             return k
     except Exception:
         pass
-    return ""
+    return _env_key()
+
+
+def key_source(uid: int | None = None) -> str:
+    """当前 Key 来自哪里：'db' / 'env' / ''（不暴露 Key 本身，供状态接口用）"""
+    try:
+        from server import usersecret
+        if _valid(usersecret.get_key(1 if uid is None else uid)):
+            return "db"
+    except Exception:
+        pass
+    return "env" if _env_key() else ""
 
 
 def available(uid: int | None = None) -> bool:
@@ -146,7 +171,7 @@ def usage_snapshot():
 
 def _headers(key: str):
     if not _valid(key):
-        raise LLMError("auth", "未配置 DeepSeek API Key，请到「我的设置」填写")
+        raise LLMError("auth", "LLM 未配置：请在「我的设置」填写 DeepSeek Key，或在 .env 设置 DEEPSEEK_API_KEY 后重启服务")
     return {"Authorization": f"Bearer {key}",
             "Content-Type": "application/json"}
 

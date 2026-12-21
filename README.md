@@ -101,7 +101,7 @@ pip install -r requirements.txt
 <summary>手动安装（如果 requirements.txt 不可用）</summary>
 
 ```bash
-pip install fastapi uvicorn httpx requests pandas akshare pypinyin pillow pypdf python-dotenv
+pip install fastapi uvicorn httpx requests pandas akshare pypinyin pillow pypdf python-dotenv cryptography
 ```
 </details>
 
@@ -117,7 +117,12 @@ cp .env.example .env
 DEEPSEEK_API_KEY=sk-你的key
 ```
 
-> **也可以不填**：启动后在 App 的「我的设置」里填。
+> **Key 两种填法，任选其一**（优先级：设置页 > .env）：
+> 1. 启动后在 App 的「我的设置」里填，加密存入本机数据库（推荐，换机器时在新环境重填即可）；
+> 2. 在 `.env` 里填 `DEEPSEEK_API_KEY`，重启服务后生效。
+>
+> 两处都没填时，AI 接口返回 503「LLM 未配置」，其余功能不受影响。
+> `/api/ai/status` 的 `key_source` 字段可确认当前用的是哪条路径（`db`/`env`）。
 
 ### 4. 改成你自己的股票
 
@@ -397,13 +402,13 @@ Stop-Process -Id <上面查到的PID> -Force
 <details>
 <summary><b>AI 返回「LLM 未配置」</b></summary>
 
-`.env` 里没填 Key，或者填错了。检查：
+`设置页和 `.env` 两处都没填 Key，或者填错了。检查：
 
 - 是否以 `sk-` 开头
 - 是否超过 20 个字符
 - 是否全是 ASCII 字符（不能有中文）
 
-也可以在 App 的「我的设置」里填，加密存到本机数据库。
+填法二选一：App「我的设置」里填（加密存本机数据库，优先），或 `.env` 里填 `DEEPSEEK_API_KEY` 后重启服务。
 </details>
 
 <details>

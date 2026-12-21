@@ -26,6 +26,9 @@ WEB_DIR = config.ROOT / "web_build"
 @asynccontextmanager
 async def lifespan(app):
     store.init()
+    # 幂等迁移：全新库首次启动即补齐 FTS 触发器/版本记录，老库已应用则跳过
+    from migrations.runner import run_migrations
+    run_migrations()
     await quotes.start()           # M5: 共享行情轮询
 
     async def _warm_universe():

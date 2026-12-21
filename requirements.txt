@@ -8,3 +8,4 @@ pypinyin==0.55.0
 pillow==13.0.0
 pypdf==7.1.1
 python-dotenv
+cryptography==50.0.2

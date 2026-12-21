@@ -38,7 +38,34 @@ def _load_module(path: Path):
 
 
 def run_migrations(db_path=None, dry=False):
-    """按文件名序执行未应用迁移。返回 (applied_now, skipped)"""
+    """按文件名序执行未应用迁移。返回 (applied_now, skipped)
+
+    db_path 指定时迁移该库（测试/临时库用），结束后恢复 store.DB_PATH；
+    不指定则迁移默认 data/radar.db。
+    """
+    prev_db_path = store.DB_PATH
+    if db_path is not None:
+        target = Path(db_path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        store.DB_PATH = target
+        # 线程连接缓存指向旧库，必须清掉让 conn() 按新路径重连
+        old = getattr(store._local, "conn", None)
+        if old is not None:
+            old.close()
+            store._local.conn = None
+    try:
+        return _run_migrations(dry=dry)
+    finally:
+        if db_path is not None:
+            cur = getattr(store._local, "conn", None)
+            if cur is not None:
+                cur.close()
+                store._local.conn = None
+            store.DB_PATH = prev_db_path
+
+
+def _run_migrations(dry=False):
+    store.DB_PATH.parent.mkdir(parents=True, exist_ok=True)
     store.init()   # 保证基础表存在
     c = store.conn()
     _ensure_meta(c)
@@ -82,6 +109,8 @@ def backup_before_migrate():
     import sqlite3
     from datetime import datetime
     src = store.DB_PATH
+    if not src.exists():
+        return None   # 全新库还没有数据可备份
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     dst = src.parent / "backups" / f"radar_premigrate_{stamp}.db"
     dst.parent.mkdir(exist_ok=True)

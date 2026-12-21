@@ -1,9 +1,11 @@
 # 投资雷达 · 每日备份 radar.db（保留最近 14 份，含完整性校验与恢复演练）
+# 项目根 = 本脚本上一级目录，不硬编码个人路径；可用 -Root 参数覆盖
+param([string]$Root = (Split-Path -Parent $PSScriptRoot))
 $ErrorActionPreference = "Continue"
-$src = "C:\Users\32333\Desktop\project\money\data\radar.db"
-$dstDir = "C:\Users\32333\Desktop\project\money\data\backups"
+$src = Join-Path $Root "data\radar.db"
+$dstDir = Join-Path $Root "data\backups"
 New-Item -ItemType Directory -Force -Path $dstDir | Out-Null
-Set-Location "C:\Users\32333\Desktop\project\money"
+Set-Location $Root
 
 # WAL checkpoint：把 -wal 合并进主库再拷贝
 python -c "from invest_radar import store; store.init(); store.conn().execute('PRAGMA wal_checkpoint(TRUNCATE)')" 2>$null | Out-Null
